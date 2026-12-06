@@ -47,4 +47,14 @@ final class VehicleRepository {
         $stmt->execute(['courier' => $courierId]);
         return $stmt->fetchAll();
     }
+
+
+    // Sprint 1 uses a shared vehicle pool: any approved vehicle with valid documents can be used by any courier.
+    public function findUsable(): array {
+        return $this->pdo->query("SELECT v.*, t.name AS vehicle_type, t.max_weight_kg, t.max_volume_m3,
+                EXISTS (SELECT 1 FROM routes r WHERE r.vehicle_id = v.id AND r.status IN ('Initiated','In Progress')) AS in_use
+            FROM vehicles v JOIN vehicle_types t ON t.id = v.vehicle_type_id
+            WHERE v.approval_status = 'Approved' AND v.insurance_expiry_date >= CURRENT_DATE() AND v.inspection_expiry_date >= CURRENT_DATE()
+            ORDER BY t.max_weight_kg, v.id")->fetchAll();
+    }
 }

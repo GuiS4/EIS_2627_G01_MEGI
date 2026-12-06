@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS users (
  password_hash VARCHAR(255) NOT NULL,
  phone VARCHAR(40) NULL,
  nif VARCHAR(20) NULL,
+ department VARCHAR(80) NULL, -- staff/admin job title
  role ENUM('client','courier','staff','admin') NOT NULL,
  approval_status ENUM('Pending','Approved','Rejected') NOT NULL DEFAULT 'Pending',
  approved_by BIGINT UNSIGNED NULL,
@@ -82,6 +83,7 @@ CREATE TABLE IF NOT EXISTS routes (
 CREATE TABLE IF NOT EXISTS orders (
  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
  client_id BIGINT UNSIGNED NOT NULL,
+ courier_id BIGINT UNSIGNED NULL, -- courier who accepted the dispatch proposal (WP3)
  route_id BIGINT UNSIGNED NULL,
  origin_address VARCHAR(255) NOT NULL,
  destination_address VARCHAR(255) NOT NULL,
@@ -99,8 +101,10 @@ CREATE TABLE IF NOT EXISTS orders (
  status ENUM('Pending','Initiated','In Progress','RTO Hold','Completed','Cancelled') NOT NULL DEFAULT 'Pending',
  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
  FOREIGN KEY (client_id) REFERENCES users(id),
+ FOREIGN KEY (courier_id) REFERENCES users(id),
  FOREIGN KEY (route_id) REFERENCES routes(id),
- INDEX idx_order_dispatch (payment_status,status)
+ INDEX idx_order_dispatch (payment_status,status),
+ INDEX idx_order_courier (courier_id,status)
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS order_products (
@@ -144,6 +148,9 @@ CREATE TABLE IF NOT EXISTS reweighting_incidents (
  declared_weight_kg DECIMAL(12,3) NOT NULL,
  measured_weight_kg DECIMAL(12,3) NOT NULL,
  additional_fee DECIMAL(12,2) NOT NULL DEFAULT 0,
+ weight_adjustment DECIMAL(12,2) NOT NULL DEFAULT 0,   -- recalculated price minus the original price
+ distance_adjustment DECIMAL(12,2) NOT NULL DEFAULT 0, -- origin->destination distance charge (km x Rate_km)
+ resume_status ENUM('Initiated','In Progress') NOT NULL DEFAULT 'In Progress', -- order status to restore after release
  status ENUM('Awaiting Payment','Paid','Returned','Resolved','Cancelled') NOT NULL DEFAULT 'Awaiting Payment',
  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
  resolved_at DATETIME NULL,

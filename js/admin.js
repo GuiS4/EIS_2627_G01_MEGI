@@ -1,604 +1,295 @@
-/* CourierFlow Admin Panel — System governance, Staff approvals, personal information, and operational analytics. */
+/* CourierFlow Admin Panel — operational KPIs, system analytics, pricing & logistics KPIs,
+   Staff approvals and personal information. All data comes from the PHP REST API and MySQL. */
 (() => {
     'use strict';
 
-    const currentUser = (() => {
-        try {
-            return JSON.parse(sessionStorage.getItem('cms_current_user') || 'null');
-        } catch {
-            return null;
-        }
-    })();
-    const demoRole = sessionStorage.getItem('courierflow.demo.role');
-
-    if (demoRole !== 'admin' && (!currentUser || currentUser.role !== 'admin')) {
-        window.location.replace('login.html');
-        return;
-    }
-
-    const STAFF_KEY = 'courierflow.admin.staff.v1';
-    const PROFILE_KEY = 'courierflow.admin.profile.v1';
+    const api = window.CFApi;
+    const { esc, money, date } = api;
     const $ = id => document.getElementById(id);
 
-    const esc = value => escapeHtml(value);
-    const money = value => formatCurrencyEUR(value);
+    let staff = [];
+    let me = null;
+    let toastTimer;
 
     const approvalBadge = status => {
         const cls = status === 'Approved' ? 'available' : status === 'Rejected' ? 'rejected' : 'busy';
         return `<span class="badge badge-${cls}">${esc(status || 'Pending')}</span>`;
     };
 
-    const routeStatusLabels = {
-        'Initiated': 'Initiated',
-        'In Progress': 'In Progress',
-        'Completed': 'Completed',
-        'Cancelled': 'Cancelled'
-    };
-
     const routeBadge = status => {
-        const cls = status === 'Completed'
-            ? 'delivered'
-            : status === 'In Progress'
-                ? 'picked_up'
-                : status === 'Cancelled'
-                    ? 'rejected'
-                    : 'unassigned';
-        return `<span class="badge badge-${cls}">${esc(routeStatusLabels[status] || status)}</span>`;
+        const cls = status === 'Completed' ? 'delivered'
+            : status === 'In Progress' ? 'picked_up'
+            : status === 'Cancelled' ? 'rejected'
+            : status === 'RTO Hold' ? 'busy' : 'unassigned';
+        return `<span class="badge badge-${cls}">${esc(status)}</span>`;
     };
-
-    // =========================================================================
-    // SEED DATA FOR STAFF GOVERNANCE & ADMIN PROFILE
-    // =========================================================================
-    function defaultAdminProfile() {
-        return {
-            name: currentUser?.name || 'Carlos Andrade',
-            username: currentUser?.username || 'carlos.admin',
-            email: currentUser?.email || 'admin@admin.demo',
-            phone: '+351 910 100 001',
-            nif: '219485730',
-            department: 'System Governance & Platform Administration'
-        };
-    }
-
-    function getAdminProfile() {
-        try {
-            const raw = localStorage.getItem(PROFILE_KEY);
-            if (!raw) return defaultAdminProfile();
-            const parsed = JSON.parse(raw);
-            return parsed && typeof parsed === 'object' ? { ...defaultAdminProfile(), ...parsed } : defaultAdminProfile();
-        } catch {
-            return defaultAdminProfile();
-        }
-    }
-
-    function saveAdminProfile(profile) {
-        try {
-            localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
-        } catch { /* ignore */ }
-    }
-
-    function seedStaff() {
-        return {
-            version: 1,
-            staff: [
-                {
-                    id: 'ST-001',
-                    name: 'Helena Martins',
-                    username: 'helenamartins',
-                    nif: '231948572',
-                    phone: '+351 911 200 101',
-                    email: 'helena.martins@courierflow.pt',
-                    department: 'Fleet & Compliance Operations',
-                    approval_status: 'Approved',
-                    approved_by: 'Admin (admin@admin.demo)',
-                    createdAt: '2026-09-14T09:00:00.000Z'
-                },
-                {
-                    id: 'ST-002',
-                    name: 'Ricardo Ferreira',
-                    username: 'ricardoferreira',
-                    nif: '248591034',
-                    phone: '+351 911 200 102',
-                    email: 'ricardo.ferreira@courierflow.pt',
-                    department: 'Courier Validation & Dispatch',
-                    approval_status: 'Approved',
-                    approved_by: 'Admin (admin@admin.demo)',
-                    createdAt: '2026-09-20T10:30:00.000Z'
-                },
-                {
-                    id: 'ST-003',
-                    name: 'Beatriz Sousa',
-                    username: 'beatrizsousa',
-                    nif: '259301847',
-                    phone: '+351 911 200 103',
-                    email: 'beatriz.sousa@courierflow.pt',
-                    department: 'Certificate & Safety Auditing',
-                    approval_status: 'Pending',
-                    approved_by: null,
-                    createdAt: '2026-11-09T14:15:00.000Z'
-                },
-                {
-                    id: 'ST-004',
-                    name: 'Miguel Rocha',
-                    username: 'miguelrocha',
-                    nif: '267482910',
-                    phone: '+351 911 200 104',
-                    email: 'miguel.rocha@courierflow.pt',
-                    department: 'Regional Logistics Operations',
-                    approval_status: 'Pending',
-                    approved_by: null,
-                    createdAt: '2026-11-11T11:45:00.000Z'
-                }
-            ]
-        };
-    }
-
-    let canSave = true;
-    let toastTimer;
-
-    function warn(message) {
-        if (!$('storageWarning')) return;
-        $('storageWarning').textContent = message;
-        $('storageWarning').hidden = false;
-    }
 
     function toast(message) {
-        if (!$('toast')) return;
         $('toast').textContent = message;
         $('toast').hidden = false;
         clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => {
-            $('toast').hidden = true;
-        }, 4500);
+        toastTimer = setTimeout(() => { $('toast').hidden = true; }, 6000);
     }
 
-    function readStaffState() {
-        try {
-            const raw = localStorage.getItem(STAFF_KEY);
-            if (!raw) return seedStaff();
-            const parsed = JSON.parse(raw);
-            if (!parsed || !Array.isArray(parsed.staff)) return seedStaff();
-            return parsed;
-        } catch {
-            canSave = false;
-            warn('Saved Staff data could not be loaded. Showing demo data.');
-            return seedStaff();
+    function warn(message) {
+        $('storageWarning').textContent = message || '';
+        $('storageWarning').hidden = !message;
+    }
+
+    function handleError(error) {
+        if (error.status === 401 || error.status === 403) {
+            $('adminAuth').hidden = false;
+            return;
         }
+        warn(error.message);
     }
 
-    let state = readStaffState();
-
-    // Sync any newly registered Staff accounts from cms_users into state.staff
-    function syncRegisteredStaffFromUsers() {
-        try {
-            const users = JSON.parse(localStorage.getItem('cms_users') || '[]');
-            let changed = false;
-            users.filter(u => u && u.role === 'staff').forEach(u => {
-                const exists = state.staff.find(
-                    s => s.id === u.id || s.email.toLowerCase() === (u.email || '').toLowerCase()
-                );
-                if (!exists) {
-                    state.staff.push({
-                        id: u.id || `ST-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
-                        name: u.name || u.username || 'Staff Member',
-                        username: u.username || 'staff',
-                        nif: u.nif || '—',
-                        phone: u.phone || '+351 910 000 000',
-                        email: u.email,
-                        department: u.department || 'Operations & Validation',
-                        approval_status: u.approval_status || 'Pending',
-                        approved_by: u.approved_by || null,
-                        createdAt: u.createdAt || new Date().toISOString()
-                    });
-                    changed = true;
-                } else if (u.approval_status && exists.approval_status !== u.approval_status) {
-                    exists.approval_status = u.approval_status;
-                    changed = true;
-                }
-            });
-            if (changed && canSave) {
-                localStorage.setItem(STAFF_KEY, JSON.stringify(state));
-            }
-        } catch { /* ignore */ }
-    }
-
-    function syncStaffStatusToUsers(staffMember) {
-        try {
-            const users = JSON.parse(localStorage.getItem('cms_users') || '[]');
-            let updated = false;
-            users.forEach(u => {
-                if (u.role === 'staff' && (u.id === staffMember.id || (u.email && u.email.toLowerCase() === staffMember.email.toLowerCase()))) {
-                    u.approval_status = staffMember.approval_status;
-                    u.approved_by = staffMember.approved_by;
-                    u.name = staffMember.name;
-                    u.username = staffMember.username;
-                    u.phone = staffMember.phone;
-                    u.email = staffMember.email;
-                    u.nif = staffMember.nif;
-                    u.department = staffMember.department;
-                    updated = true;
-                }
-            });
-            if (updated) {
-                localStorage.setItem('cms_users', JSON.stringify(users));
-            }
-        } catch { /* ignore */ }
-    }
-
-    syncRegisteredStaffFromUsers();
-
-    function save(message) {
-        if (canSave) {
-            try {
-                localStorage.setItem(STAFF_KEY, JSON.stringify(state));
-            } catch {
-                canSave = false;
-                warn('Browser storage is unavailable. Changes will last only until this page is reloaded.');
-            }
+    // =========================================================================
+    // HEADER + PERSONAL INFORMATION (GET/PUT /me)
+    // =========================================================================
+    async function loadMe() {
+        me = await api.get('/me');
+        if (me.role !== 'admin') {
+            $('adminAuth').textContent = `You are logged in as ${me.role}. Log in with an administrator account to use the admin panel.`;
+            $('adminAuth').hidden = false;
         }
-        render();
-        if (message) toast(message);
+        renderHeaderAndProfile();
     }
 
-    // =========================================================================
-    // CROSS-SYSTEM DATA AGGREGATION FOR OPERATIONAL KPIS & ANALYTICS
-    // =========================================================================
-    function gatherSystemMetrics() {
-        // 1. Users & Roles
-        let registeredUsers = [];
-        try {
-            registeredUsers = JSON.parse(localStorage.getItem('cms_users') || '[]');
-        } catch { /* ignore */ }
-
-        let couriers = [
-            { id: 'CR-001', name: 'Alex Silva', approval_status: 'Approved', status: 'busy' },
-            { id: 'CR-002', name: 'Maria Costa', approval_status: 'Approved', status: 'busy' },
-            { id: 'CR-003', name: 'Daniel Santos', approval_status: 'Approved', status: 'available' },
-            { id: 'CR-004', name: 'Sofia Pereira', approval_status: 'Pending', status: 'available' },
-            { id: 'CR-005', name: 'Tiago Mendes', approval_status: 'Pending', status: 'available' }
-        ];
-        try {
-            const staffRaw = JSON.parse(localStorage.getItem('courierflow.staff.demo.v1') || 'null');
-            if (staffRaw && Array.isArray(staffRaw.couriers)) {
-                couriers = staffRaw.couriers;
-            }
-        } catch { /* ignore */ }
-
-        const regClients = registeredUsers.filter(u => u && u.role === 'client');
-        const baselineClients = 18;
-        const totalClients = baselineClients + regClients.length;
-
-        const approvedCouriers = couriers.filter(c => (c.approval_status || 'Approved') === 'Approved').length;
-        const pendingCouriers = couriers.filter(c => c.approval_status === 'Pending').length;
-
-        const approvedStaff = state.staff.filter(s => s.approval_status === 'Approved').length;
-        const pendingStaff = state.staff.filter(s => s.approval_status === 'Pending').length;
-
-        // 2. Vehicles & Fleet (from shared cms_vehicles)
-        const vehicles = getSharedVehicles();
-        const totalVehicles = vehicles.length;
-        const approvedVehicles = vehicles.filter(v => v.approval_status === 'Approved').length;
-        const vehicleMap = new Map(vehicles.map(v => [String(v.id), `${v.model} (${v.license_plate})`]));
-
-        // 3. Shared Orders & Route Assignments (from shared cms_orders & cms_route_assignments)
-        let routeAssignments = defaultRouteAssignments();
-        try {
-            const raRaw = JSON.parse(localStorage.getItem('cms_route_assignments') || 'null');
-            if (raRaw && typeof raRaw === 'object') {
-                routeAssignments = raRaw;
-            }
-        } catch { /* ignore */ }
-
-        const sharedOrders = getSharedOrders();
-        const routes = sharedOrders.map(o => {
-            const rAssign = routeAssignments[o.id] || o.routeAssignment || null;
-            const courierLabel = rAssign?.used_by_courier_name || (o.status === 'Initiated' ? 'Unassigned' : 'Courier');
-            const vehicleLabel = rAssign?.vehicle_id ? (vehicleMap.get(String(rAssign.vehicle_id)) || rAssign.vehicle_id) : 'Not selected yet';
-            const hadCancellation = (o.events || []).some(e => e.status === 'Cancelled') || o.status === 'Cancelled';
-            const attemptNum = Math.max(1, parseInt(o.attempt, 10) || 1);
-            return {
-                id: o.id,
-                item: `${o.item || 'Order'} · Attempt #${attemptNum}`,
-                route: `${o.pickup?.address || 'Porto'} → ${o.drop?.address || 'Porto'}`,
-                pickup: o.pickup?.address || 'Porto',
-                drop: o.drop?.address || 'Porto',
-                status: o.status,
-                hadCancellation,
-                courier: courierLabel,
-                vehicle: vehicleLabel,
-                fee: Number(o.fee) || 0
-            };
-        });
-
-        const routeCounts = {
-            initiated: routes.filter(r => r.status === 'Initiated').length,
-            in_progress: routes.filter(r => r.status === 'In Progress').length,
-            completed: routes.filter(r => r.status === 'Completed').length,
-            cancelled: routes.filter(r => r.status === 'Cancelled' || r.hadCancellation).length
-        };
-
-        const totalRevenue = routes.reduce((sum, r) => sum + (Number(r.fee) || 0), 0);
-        const completedRevenue = routes.filter(r => r.status === 'Completed').reduce((sum, r) => sum + (Number(r.fee) || 0), 0);
-
-        return {
-            couriersCount: couriers.length,
-            approvedCouriers,
-            pendingCouriers,
-            staffCount: state.staff.length,
-            approvedStaff,
-            pendingStaff,
-            totalClients,
-            regClientsCount: regClients.length,
-            totalVehicles,
-            approvedVehicles,
-            routes,
-            routeCounts,
-            totalRevenue,
-            completedRevenue
-        };
-    }
-
-    // =========================================================================
-    // RENDER FUNCTIONS
-    // =========================================================================
     function renderHeaderAndProfile() {
-        const profile = getAdminProfile();
-        if ($('adminWorkspaceLabel')) {
-            $('adminWorkspaceLabel').textContent = `Admin · ${profile.name}`;
-        }
-        if ($('adminAvatar')) {
-            const initials = (profile.name || 'AD').trim().split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase();
-            $('adminAvatar').textContent = initials || 'AD';
-        }
-        if ($('adminName') && document.activeElement?.form !== $('adminProfileForm')) {
-            $('adminName').value = profile.name || '';
-            $('adminUsername').value = profile.username || '';
-            $('adminEmail').value = profile.email || '';
-            $('adminPhone').value = profile.phone || '';
-            $('adminNif').value = profile.nif || '';
-            $('adminDepartment').value = profile.department || '';
+        $('adminWorkspaceLabel').textContent = `Admin · ${me.name}`;
+        $('adminAvatar').textContent = api.initials(me.name) || 'AD';
+        if (document.activeElement?.form !== $('adminProfileForm')) {
+            $('adminName').value = me.name || '';
+            $('adminUsername').value = me.username || '';
+            $('adminEmail').value = me.email || '';
+            $('adminPhone').value = me.phone || '';
+            $('adminNif').value = me.nif || '';
+            $('adminDepartment').value = me.department || '';
         }
     }
 
-    function renderStatsAndAnalytics() {
-        const m = gatherSystemMetrics();
+    $('adminProfileForm').addEventListener('submit', async event => {
+        event.preventDefault();
+        const data = Object.fromEntries(new FormData(event.currentTarget));
+        try {
+            me = await api.put('/me', data);
+            renderHeaderAndProfile();
+            $('adminProfileMessage').hidden = true;
+            toast('Administrator personal information saved.');
+        } catch (e) {
+            $('adminProfileMessage').textContent = e.message;
+            $('adminProfileMessage').hidden = false;
+        }
+    });
+
+    // =========================================================================
+    // OPERATIONAL KPIS + SYSTEM ANALYTICS (GET /admin/overview)
+    // =========================================================================
+    async function loadOverview() {
+        const m = await api.get('/admin/overview');
+        const u = m.users;
+        const orders = m.orders;
+        const count = status => orders.filter(o => o.status === status).length;
+        const counts = {
+            waiting: count('Pending'), initiated: count('Initiated'), in_progress: count('In Progress'),
+            rto: count('RTO Hold'), completed: count('Completed'), cancelled: count('Cancelled')
+        };
+        const completionRate = orders.length ? Math.round(counts.completed / orders.length * 100) : 0;
 
         const primaryKpis = [
-            ['Total Staff Members', m.staffCount, `${m.approvedStaff} approved · ${m.pendingStaff} pending review`],
-            ['Total Couriers', m.couriersCount, `${m.approvedCouriers} approved · ${m.pendingCouriers} pending Staff review`],
-            ['Total Clients', m.totalClients, `${m.regClientsCount} newly registered in browser`],
-            ['Total Routes & Orders', m.routes.length, `${m.routeCounts.in_progress} In Progress · ${m.routeCounts.completed} Completed`]
+            ['Total Staff Members', u.staff.total, `${u.staff.Approved} approved · ${u.staff.Pending} pending review`],
+            ['Total Couriers', u.courier.total, `${u.courier.Approved} approved · ${u.courier.Pending} pending Staff review`],
+            ['Total Clients', u.client.total, `${u.client.Approved} approved accounts`],
+            ['Total Orders', orders.length, `${counts.in_progress} In Progress · ${counts.completed} Completed`]
         ];
-
         $('stats').innerHTML = primaryKpis.map(([title, value, note]) =>
-            `<div class="dashboard-card"><h3>${title}</h3><strong>${value}</strong><p>${note}</p></div>`
-        ).join('');
+            `<div class="dashboard-card"><h3>${title}</h3><strong>${esc(value)}</strong><p>${esc(note)}</p></div>`).join('');
 
-        if ($('operationalStats')) {
-            const completionRate = m.routes.length
-                ? Math.round((m.routeCounts.completed / m.routes.length) * 100)
-                : 0;
-            const secondaryKpis = [
-                ['Pending Staff Approvals', m.pendingStaff, m.pendingStaff ? 'Awaiting Admin governance decision' : 'All Staff accounts reviewed'],
-                ['Routes In Progress', m.routeCounts.in_progress, `${m.routeCounts.initiated} Initiated · ${m.routeCounts.cancelled} Cancelled attempts`],
-                ['Shared Fleet Pool', `${m.approvedVehicles}/${m.totalVehicles}`, 'Approved vehicles available to couriers'],
-                ['Platform Route Volume', money(m.totalRevenue), `${money(m.completedRevenue)} completed · ${completionRate}% completion rate`]
+        const secondaryKpis = [
+            ['Pending Staff Approvals', u.staff.Pending, u.staff.Pending ? 'Awaiting Admin governance decision' : 'All Staff accounts reviewed'],
+            ['Orders on the road', counts.initiated + counts.in_progress, `${counts.waiting} waiting for a courier · ${counts.rto} on RTO hold`],
+            ['Shared Fleet Pool', `${m.vehicles.approved}/${m.vehicles.total}`, 'Approved vehicles available to couriers'],
+            ['Paid Order Volume', money(m.order_value.booked), `${money(m.order_value.completed)} delivered · ${completionRate}% completion rate`]
+        ];
+        $('operationalStats').innerHTML = secondaryKpis.map(([title, value, note]) =>
+            `<div class="dashboard-card"><h3>${title}</h3><strong>${esc(value)}</strong><p>${esc(note)}</p></div>`).join('');
+
+        $('navCount').textContent = u.staff.Pending;
+
+        const total = Math.max(1, orders.length);
+        const bar = (label, value, color, pct = Math.round(value / total * 100)) => `
+            <div class="analytics-bar-row">
+                <div class="analytics-bar-label"><span>${esc(label)}</span><strong>${value} (${pct}%)</strong></div>
+                <div class="analytics-bar-track"><div class="analytics-bar-fill" style="width:${Math.max(value ? 6 : 0, pct)}%; background:${color};"></div></div>
+            </div>`;
+        $('routeAnalyticsBars').innerHTML = [
+            bar('Pending (waiting for payment or courier)', counts.waiting, '#94a3b8'),
+            bar('Initiated (accepted, not started)', counts.initiated, '#64748b'),
+            bar('In Progress (on an active route)', counts.in_progress, '#d97706'),
+            bar('RTO Hold (weight discrepancy)', counts.rto, '#ea580c'),
+            bar('Completed (delivered)', counts.completed, '#16a34a'),
+            bar('Cancelled (returned to origin)', counts.cancelled, '#dc2626')
+        ].join('');
+
+        const people = Math.max(1, u.client.total + u.courier.total + u.staff.total);
+        const roleBar = (label, value, color, pct) => `
+            <div class="analytics-bar-row">
+                <div class="analytics-bar-label"><span>${esc(label)}</span><strong>${value}</strong></div>
+                <div class="analytics-bar-track"><div class="analytics-bar-fill" style="width:${Math.max(8, pct)}%; background:${color};"></div></div>
+            </div>`;
+        $('roleAnalyticsBars').innerHTML = [
+            roleBar(`Clients (${u.client.Approved} approved)`, u.client.total, '#2563eb', Math.round(u.client.total / people * 100)),
+            roleBar(`Couriers (${u.courier.Approved} approved · ${u.courier.Pending} pending)`, u.courier.total, '#0891b2', Math.round(u.courier.total / people * 100)),
+            roleBar(`Staff Members (${u.staff.Approved} approved · ${u.staff.Pending} pending)`, u.staff.total, '#7c3aed', Math.round(u.staff.total / people * 100)),
+            roleBar(`Shared Fleet Vehicles (${m.vehicles.approved} approved)`, m.vehicles.total, '#16a34a', Math.round(m.vehicles.approved / Math.max(1, m.vehicles.total) * 100))
+        ].join('');
+
+        $('routeAnalyticsTable').innerHTML = orders.length ? orders.map(o => `
+            <tr>
+                <td><strong>#${o.id}</strong><p class="small">${esc(o.client_name)} · ${esc(date(o.created_at))}</p></td>
+                <td class="route">${esc(o.origin_address)}<span>→ ${esc(o.destination_address)}</span></td>
+                <td>${routeBadge(o.status)}<p class="small">${esc(o.payment_status)}</p></td>
+                <td>${esc(o.courier_name || 'Unassigned')}</td>
+                <td><span class="small"><strong>${o.vehicle ? `${esc(o.vehicle.model)} (${esc(o.vehicle.license_plate)})` : 'Not on a route yet'}</strong></span></td>
+                <td><strong>${money(o.total_price)}</strong></td>
+            </tr>`).join('') : '<tr><td colspan="6">No orders yet.</td></tr>';
+    }
+
+    // =========================================================================
+    // PRICING & LOGISTICS KPIS (GET/PUT pricing, GET /stats/logistics)
+    // =========================================================================
+    function pricingMessage(text, kind) {
+        const box = $('laMessage');
+        box.className = `lg-banner ${kind}`;
+        box.textContent = text;
+        box.hidden = !text;
+    }
+
+    async function loadPricing() {
+        const s = await api.get('/pricing');
+        $('laBase').value = s.base_fee;
+        $('laKm').value = s.rate_per_km;
+        $('laKg').value = s.rate_per_kg;
+    }
+
+    $('laPricingForm').addEventListener('submit', async event => {
+        event.preventDefault();
+        try {
+            const s = await api.put('/admin/pricing', { base_fee: Number($('laBase').value), rate_per_km: Number($('laKm').value), rate_per_kg: Number($('laKg').value) });
+            pricingMessage(`Saved. New orders cost ${money(s.base_fee)} + ${money(s.rate_per_km)}/km + ${money(s.rate_per_kg)}/kg.`, 'ok');
+        } catch (e) {
+            pricingMessage(e.status === 401 ? 'Log in as an administrator to change prices.' : e.message, 'error');
+        }
+    });
+
+    async function loadKpis() {
+        try {
+            const k = await api.get('/stats/logistics');
+            const s = k.orders_by_status;
+            const tiles = [
+                ['Completed orders', s.Completed], ['In transit', k.orders_in_transit], ['Waiting for courier', s.Pending],
+                ['On RTO hold', s['RTO Hold']], ['RTO rate', k.rto_rate_pct + '%'], ['Active couriers', k.active_couriers],
+                ['Couriers on route', k.couriers_on_route], ['Avg. delivery time', k.average_delivery_minutes === null ? '—' : Math.round(k.average_delivery_minutes) + ' min'],
+                ...k.vehicles_by_type.map(v => [`${v.type} vehicles`, v.total])
             ];
-            $('operationalStats').innerHTML = secondaryKpis.map(([title, value, note]) =>
-                `<div class="dashboard-card"><h3>${title}</h3><strong>${value}</strong><p>${note}</p></div>`
-            ).join('');
+            $('laKpis').innerHTML = tiles.map(([label, value]) => `<div class="lg-kpi"><strong>${esc(value)}</strong><span>${esc(label)}</span></div>`).join('');
+            $('laRevenue').innerHTML = k.revenue_by_month.length
+                ? '<table class="lg-table">' + k.revenue_by_month.map(r => `<tr><td>${esc(r.month)}</td><td>${money(r.revenue)}</td></tr>`).join('') + '</table>'
+                : '<p class="lg-hint">No payments yet.</p>';
+        } catch (e) {
+            $('laKpis').innerHTML = `<p class="lg-hint">${e.status === 401 || e.status === 403 ? 'Log in as staff or admin to see live logistics KPIs.' : esc(e.message)}</p>`;
         }
+    }
 
-        if ($('navCount')) {
-            $('navCount').textContent = m.pendingStaff || m.staffCount;
-        }
-
-        // Render Route Status Bars
-        const totalRoutes = Math.max(1, m.routes.length);
-        const routeBars = [
-            { label: 'Initiated (Waiting)', count: m.routeCounts.initiated, pct: Math.round((m.routeCounts.initiated / totalRoutes) * 100), color: '#64748b' },
-            { label: 'In Progress (Active Route)', count: m.routeCounts.in_progress, pct: Math.round((m.routeCounts.in_progress / totalRoutes) * 100), color: '#d97706' },
-            { label: 'Completed (Delivered)', count: m.routeCounts.completed, pct: Math.round((m.routeCounts.completed / totalRoutes) * 100), color: '#16a34a' },
-            { label: 'Cancelled / Retried Attempts', count: m.routeCounts.cancelled, pct: Math.round((m.routeCounts.cancelled / totalRoutes) * 100), color: '#dc2626' }
-        ];
-
-        if ($('routeAnalyticsBars')) {
-            $('routeAnalyticsBars').innerHTML = routeBars.map(b => `
-                <div class="analytics-bar-row">
-                    <div class="analytics-bar-label">
-                        <span>${esc(b.label)}</span>
-                        <strong>${b.count} (${b.pct}%)</strong>
-                    </div>
-                    <div class="analytics-bar-track">
-                        <div class="analytics-bar-fill" style="width: ${Math.max(b.count ? 6 : 0, b.pct)}%; background: ${b.color};"></div>
-                    </div>
-                </div>
-            `).join('');
-        }
-
-        // Render Role & Governance Bars
-        const totalUsers = Math.max(1, m.totalClients + m.couriersCount + m.staffCount);
-        const roleBars = [
-            { label: `Clients (${m.totalClients} active)`, count: m.totalClients, pct: Math.round((m.totalClients / totalUsers) * 100), color: '#2563eb' },
-            { label: `Couriers (${m.approvedCouriers} approved · ${m.pendingCouriers} pending)`, count: m.couriersCount, pct: Math.round((m.couriersCount / totalUsers) * 100), color: '#0891b2' },
-            { label: `Staff Members (${m.approvedStaff} approved · ${m.pendingStaff} pending)`, count: m.staffCount, pct: Math.round((m.staffCount / totalUsers) * 100), color: '#7c3aed' },
-            { label: `Shared Fleet Vehicles (${m.approvedVehicles} approved)`, count: m.totalVehicles, pct: Math.round((m.approvedVehicles / Math.max(1, m.totalVehicles)) * 100), color: '#16a34a' }
-        ];
-
-        if ($('roleAnalyticsBars')) {
-            $('roleAnalyticsBars').innerHTML = roleBars.map(b => `
-                <div class="analytics-bar-row">
-                    <div class="analytics-bar-label">
-                        <span>${esc(b.label)}</span>
-                        <strong>${b.count}</strong>
-                    </div>
-                    <div class="analytics-bar-track">
-                        <div class="analytics-bar-fill" style="width: ${Math.max(8, b.pct)}%; background: ${b.color};"></div>
-                    </div>
-                </div>
-            `).join('');
-        }
-
-        // Render Route Status Table
-        if ($('routeAnalyticsTable')) {
-            $('routeAnalyticsTable').innerHTML = m.routes.map(r => `
-                <tr>
-                    <td><strong>${esc(r.id)}</strong><p class="small">${esc(r.item)}</p></td>
-                    <td class="route">${esc(r.pickup)}<span>→ ${esc(r.drop)}</span></td>
-                    <td>${routeBadge(r.status)}</td>
-                    <td>${esc(r.courier)}</td>
-                    <td><span class="small"><strong>${esc(r.vehicle)}</strong></span></td>
-                    <td><strong>${money(r.fee)}</strong></td>
-                </tr>
-            `).join('');
-        }
+    // =========================================================================
+    // STAFF APPROVALS & DIRECTORY (/admin/staff)
+    // =========================================================================
+    async function loadStaff() {
+        staff = await api.get('/admin/staff');
+        renderStaff();
     }
 
     function renderStaff() {
         const container = $('staffList');
-        if (!container) return;
+        const query = $('staffSearch').value.trim().toLocaleLowerCase('en');
+        const filter = $('staffApprovalFilter').value;
 
-        const query = ($('staffSearch')?.value || '').trim().toLocaleLowerCase('en');
-        const filter = $('staffApprovalFilter') ? $('staffApprovalFilter').value : 'all';
-
-        const found = state.staff.filter(s => {
-            const matchesFilter = filter === 'all' || s.approval_status === filter;
-            const matchesQuery = [s.name, s.username, s.nif, s.department, s.phone, s.email, s.id]
-                .join(' ')
-                .toLocaleLowerCase('en')
-                .includes(query);
-            return matchesFilter && matchesQuery;
-        });
+        const found = staff.filter(s => (filter === 'all' || s.approval_status === filter) &&
+            [s.name, s.username, s.nif, s.department, s.phone, s.email, s.id].join(' ').toLocaleLowerCase('en').includes(query));
 
         if (!found.length) {
             container.innerHTML = '<p class="empty-state">No Staff members match your current filters.</p>';
             return;
         }
 
-        container.innerHTML = found.map(s => {
-            const initials = s.name.trim().split(/\s+/).map(w => Array.from(w)[0]).slice(0, 2).join('').toUpperCase();
-            return `<article class="courier-card" id="staff-${esc(s.id)}">
+        container.innerHTML = found.map(s => `<article class="courier-card" id="staff-${s.id}">
                 <div class="courier-heading">
-                    <span class="courier-avatar" aria-hidden="true">${esc(initials)}</span>
+                    <span class="courier-avatar" aria-hidden="true">${esc(api.initials(s.name))}</span>
                     <div>
                         <h3>${esc(s.name)}</h3>
-                        <p class="small">${esc(s.id)} · @${esc(s.username || 'staff')}</p>
+                        <p class="small">ST-${s.id} · @${esc(s.username)}</p>
                     </div>
                     ${approvalBadge(s.approval_status)}
                 </div>
-
                 <div class="submission-details">
-                    <div><span>Department / Role</span><strong>${esc(s.department || 'Operations & Validation')}</strong></div>
+                    <div><span>Department / Role</span><strong>${esc(s.department || '—')}</strong></div>
                     <div><span>NIF (Tax ID)</span><strong>${esc(s.nif || '—')}</strong></div>
                     <div><span>Email</span><strong>${esc(s.email)}</strong></div>
-                    <div><span>Phone</span><strong>${esc(s.phone)}</strong></div>
-                    <div><span>Submitted Date</span><strong>${esc(formatDateDDMMYYYY(s.createdAt || '2026-10-01'))}</strong></div>
-                    <div><span>Reviewed By</span><strong>${esc(s.approved_by || 'Awaiting Admin review')}</strong></div>
+                    <div><span>Phone</span><strong>${esc(s.phone || '—')}</strong></div>
+                    <div><span>Submitted Date</span><strong>${esc(date(s.created_at).split(',')[0])}</strong></div>
+                    <div><span>Reviewed By</span><strong>${esc(s.approved_by || (s.approval_status === 'Pending' ? 'Awaiting Admin review' : '—'))}</strong></div>
                 </div>
-
                 <div class="approval-actions">
-                    <button class="btn btn-approve" data-action="approve-staff" data-id="${esc(s.id)}" ${s.approval_status === 'Approved' ? 'disabled' : ''}>
-                        Approve staff
-                    </button>
-                    <button class="btn btn-reject" data-action="reject-staff" data-id="${esc(s.id)}" ${s.approval_status === 'Rejected' ? 'disabled' : ''}>
-                        Reject
-                    </button>
+                    <button class="btn btn-approve" data-action="approve-staff" data-id="${s.id}" ${s.approval_status === 'Approved' ? 'disabled' : ''}>Approve staff</button>
+                    <button class="btn btn-reject" data-action="reject-staff" data-id="${s.id}" ${s.approval_status === 'Rejected' ? 'disabled' : ''}>Reject</button>
                 </div>
-
                 <div class="card-actions">
-                    <button class="text-button" data-action="edit-staff" data-id="${esc(s.id)}">Edit personal information</button>
-                    <button class="text-button danger" data-action="delete-staff" data-id="${esc(s.id)}">Delete</button>
+                    <button class="text-button" data-action="edit-staff" data-id="${s.id}">Edit personal information</button>
+                    <button class="text-button danger" data-action="delete-staff" data-id="${s.id}">Delete</button>
                 </div>
-            </article>`;
-        }).join('');
+            </article>`).join('');
     }
 
-    function render() {
-        syncRegisteredStaffFromUsers();
-        renderHeaderAndProfile();
-        renderStatsAndAnalytics();
-        renderStaff();
-    }
-
-    // =========================================================================
-    // STAFF APPROVAL & PERSONAL INFORMATION EDITING
-    // =========================================================================
-    function updateStaffApproval(id, newStatus) {
-        const member = state.staff.find(s => String(s.id) === String(id));
-        if (!member) return;
-        const profile = getAdminProfile();
-        member.approval_status = newStatus;
-        member.approved_by = `${profile.name} (${profile.email})`;
-        syncStaffStatusToUsers(member);
-        save(`Staff member ${member.name} ${newStatus.toLowerCase()}.`);
+    async function updateStaffApproval(id, action) {
+        try {
+            const s = await api.post(`/admin/staff/${id}/${action}`);
+            toast(`Staff member ${s.name} ${s.approval_status.toLowerCase()}.`);
+            await Promise.all([loadStaff(), loadOverview()]);
+        } catch (e) { handleError(e); }
     }
 
     function editStaff(id) {
         const form = $('staffForm');
         form.reset();
         $('formError').textContent = '';
-        const member = state.staff.find(s => s.id === id);
+        const member = staff.find(s => s.id === id);
         $('staffTitle').textContent = member ? 'Edit staff personal information' : 'Add staff member';
         for (const key of ['id', 'name', 'username', 'nif', 'phone', 'email', 'department', 'approval_status']) {
             const field = form.elements.namedItem(key);
-            if (!field) continue;
-            field.value = member?.[key] || (key === 'approval_status' ? 'Pending' : '');
+            if (field) field.value = member?.[key] ?? (key === 'approval_status' ? 'Pending' : '');
         }
         $('staffDialog').showModal();
     }
 
-    $('staffForm')?.addEventListener('submit', event => {
+    $('staffForm').addEventListener('submit', async event => {
         event.preventDefault();
         const data = Object.fromEntries(new FormData(event.currentTarget));
-        for (const key of ['name', 'username', 'nif', 'phone', 'email', 'department']) {
-            data[key] = (data[key] || '').trim();
-        }
-        const existing = state.staff.find(s => s.id === data.id);
-        const error = message => {
-            $('formError').textContent = message;
-        };
-
-        if (!data.name || !/^[+0-9() .-]{5,30}$/.test(data.phone) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email)) {
-            return error('Enter a full name, a valid phone number and a valid email address.');
-        }
-        if (state.staff.some(s => s.id !== data.id && s.email.toLowerCase() === data.email.toLowerCase())) {
-            return error('This email address is already assigned to another Staff member.');
-        }
-
-        const profile = getAdminProfile();
-        if (existing) {
-            Object.assign(existing, data);
-            if (data.approval_status !== 'Pending' && !existing.approved_by) {
-                existing.approved_by = `${profile.name} (${profile.email})`;
+        const id = Number(data.id);
+        delete data.id;
+        try {
+            if (id) {
+                await api.put(`/admin/staff/${id}`, data);
+                toast('Staff personal information updated.');
+            } else {
+                const r = await api.post('/admin/staff', data);
+                toast(`New Staff member added. One-time password: ${r.temporary_password} (give it to ${r.staff.name}).`);
             }
-            syncStaffStatusToUsers(existing);
-        } else {
-            const created = {
-                ...data,
-                id: `ST-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
-                approved_by: data.approval_status === 'Pending' ? null : `${profile.name} (${profile.email})`,
-                createdAt: new Date().toISOString()
-            };
-            state.staff.push(created);
-            syncStaffStatusToUsers(created);
+            $('staffDialog').close();
+            await Promise.all([loadStaff(), loadOverview()]);
+        } catch (e) {
+            $('formError').textContent = e.message;
         }
-        $('staffDialog').close();
-        save(existing ? 'Staff personal information updated.' : 'New Staff member added.');
-    });
-
-    $('adminProfileForm')?.addEventListener('submit', event => {
-        event.preventDefault();
-        const data = Object.fromEntries(new FormData(event.currentTarget));
-        for (const key of ['name', 'username', 'email', 'phone', 'nif', 'department']) {
-            data[key] = (data[key] || '').trim();
-        }
-        if (!data.name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email)) {
-            toast('Please enter a valid full name and email address.');
-            return;
-        }
-        saveAdminProfile(data);
-        renderHeaderAndProfile();
-        toast('Administrator personal information saved.');
     });
 
     function confirmAction(title, text) {
@@ -611,15 +302,18 @@
     }
 
     async function deleteStaff(id) {
-        const member = state.staff.find(s => s.id === id);
+        const member = staff.find(s => s.id === id);
         if (!member) return;
-        if (!await confirmAction('Delete Staff member?', `${member.name} (${member.id}) will be removed from the Staff directory.`)) return;
-        state.staff = state.staff.filter(s => s.id !== id);
-        save('Staff member deleted.');
+        if (!await confirmAction('Delete Staff member?', `${member.name} (ST-${member.id}) will be removed from the Staff directory and can no longer log in.`)) return;
+        try {
+            await api.del(`/admin/staff/${id}`);
+            toast('Staff member deleted.');
+            await Promise.all([loadStaff(), loadOverview()]);
+        } catch (e) { toast(e.message); }
     }
 
     // =========================================================================
-    // EVENT LISTENERS
+    // EVENTS + NAVIGATION
     // =========================================================================
     document.addEventListener('click', event => {
         const close = event.target.closest('[data-close]');
@@ -627,32 +321,18 @@
 
         const button = event.target.closest('[data-action]');
         if (!button) return;
-        const { action, id } = button.dataset;
+        const id = Number(button.dataset.id);
+        const action = button.dataset.action;
 
-        if (action === 'approve-staff') updateStaffApproval(id, 'Approved');
-        else if (action === 'reject-staff') updateStaffApproval(id, 'Rejected');
+        if (action === 'approve-staff') updateStaffApproval(id, 'approve');
+        else if (action === 'reject-staff') updateStaffApproval(id, 'reject');
         else if (action === 'edit-staff') editStaff(id);
         else if (action === 'delete-staff') deleteStaff(id);
     });
 
-    $('addStaff')?.addEventListener('click', () => editStaff());
-    $('staffSearch')?.addEventListener('input', renderStaff);
-    $('staffApprovalFilter')?.addEventListener('change', renderStaff);
-
-    $('resetDemo')?.addEventListener('click', async () => {
-        if (!await confirmAction('Reset Admin governance data?',
-                'Staff directory, approval statuses and administrator profile will return to their initial demo values.'
-            )) return;
-        state = seedStaff();
-        try {
-            localStorage.removeItem(PROFILE_KEY);
-        } catch { /* ignore */ }
-        canSave = true;
-        if ($('storageWarning')) $('storageWarning').hidden = true;
-        if ($('staffSearch')) $('staffSearch').value = '';
-        if ($('staffApprovalFilter')) $('staffApprovalFilter').value = 'all';
-        save('Admin demo data restored.');
-    });
+    $('addStaff').addEventListener('click', () => editStaff());
+    $('staffSearch').addEventListener('input', renderStaff);
+    $('staffApprovalFilter').addEventListener('change', renderStaff);
 
     function nav() {
         const section = location.hash.slice(1) || 'overview';
@@ -663,14 +343,12 @@
             else link.removeAttribute('aria-current');
         });
     }
-
     window.addEventListener('hashchange', nav);
-    window.addEventListener('storage', () => {
-        state = readStaffState();
-        render();
-        toast('System metrics or Staff records updated.');
-    });
 
-    render();
     nav();
+    loadMe()
+        .then(() => Promise.all([loadOverview(), loadStaff(), loadPricing(), loadKpis()]))
+        .catch(handleError);
+    // Keep the KPIs and the route table current while the admin watches the dashboard.
+    setInterval(() => { if ($('adminAuth').hidden) loadOverview().catch(() => {}); }, 20000);
 })();

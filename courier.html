@@ -21,6 +21,7 @@
     <link rel="stylesheet" href="css/client.css">
 
     <link rel="stylesheet" href="css/courier.css">
+    <link rel="stylesheet" href="css/logistics.css">
 
     <link
         rel="stylesheet"
@@ -147,15 +148,11 @@
 
         <div class="sidebar-note">
 
-            <strong>Your local workspace</strong>
+            <strong>Your workspace</strong>
 
             <p>
-                Sample deliveries in Porto.<br>No real orders are dispatched.
+                Orders, routes and proofs of delivery are stored on the CourierFlow server.
             </p>
-
-            <button class="text-button" id="resetDemo">
-                Reset demo data
-            </button>
 
         </div>
 
@@ -168,11 +165,14 @@
 
             <div class="demo-notice">
 
-                <strong>DEMO MODE</strong>
+                <strong>LIVE DATA</strong>
 
-                <span>Sample data · No backend · Changes saved in this browser only.</span>
+                <span>Connected to the CourierFlow server (PHP API + MySQL) · New orders are offered to the nearest courier.</span>
 
             </div>
+
+            <p id="courierMessage" class="lg-banner info" role="status" hidden></p>
+            <p id="courierAuth" class="lg-banner warn" hidden>Log in with an approved courier account to receive and deliver orders.</p>
 
             <p id="storageWarning" class="warning" role="status" hidden></p>
 
@@ -218,7 +218,7 @@
                         <strong id="statAvailable">0</strong>
 
                         <p>
-                            Ready to accept
+                            Offered to you right now
                         </p>
 
                     </div>
@@ -230,7 +230,7 @@
                         <strong id="statActive">0</strong>
 
                         <p>
-                            Assigned to you
+                            On your current route
                         </p>
 
                     </div>
@@ -242,7 +242,7 @@
                         <strong id="statCompleted">0</strong>
 
                         <p>
-                            All-time demo total
+                            All time, from the database
                         </p>
 
                     </div>
@@ -254,7 +254,7 @@
                         <strong id="statEarnings">€0.00</strong>
 
                         <p>
-                            Completed jobs · demo only
+                            Value of the orders you delivered
                         </p>
 
                     </div>
@@ -277,7 +277,7 @@
                         <h2>Available jobs</h2>
 
                         <p class="section-description">
-                            Review pickup details before accepting a delivery.
+                            New paid orders are offered to the nearest courier first (based on your last drop-off). Accept or decline before the timer ends.
                         </p>
 
                     </div>
@@ -291,12 +291,26 @@
                     </label>
 
                     <label>
-                        Sort by<select id="jobSort"><option value="id">Job number</option><option value="pay">Highest fee</option><option value="weight">Lightest package</option></select>
+                        Sort by<select id="jobSort"><option value="time">Time left</option><option value="id">Job number</option><option value="pay">Highest fee</option><option value="weight">Lightest package</option></select>
                     </label>
 
                 </div>
 
-                <div id="availableList" class="history-accordion-list"></div>
+                <div id="availableList" class="history-accordion-list" aria-live="polite"></div>
+
+                <div class="lg-section-block">
+                    <h3>Accepted orders · build your route</h3>
+                    <p class="section-description">Tick the orders to deliver together and choose a compatible approved vehicle. The server checks the total weight and volume against the vehicle type.</p>
+                    <p id="poolBlocked" class="lg-banner info" hidden>Finish your current route (Active deliverables) before building a new one.</p>
+                    <div id="poolForm">
+                        <div id="poolOrders" class="history-accordion-list"></div>
+                        <div id="vehicleSelector"></div>
+                        <div id="poolCapacity"></div>
+                        <div class="active-action-container">
+                            <button id="createRoute" class="btn btn-primary" type="button" disabled>Create route</button>
+                        </div>
+                    </div>
+                </div>
 
             </section>
 
@@ -314,7 +328,7 @@
                         <h2 id="activeHeading">Active deliverables</h2>
 
                         <p class="section-description">
-                            Open a delivery to view its stops, track progress and update its status.
+                            Your current route: start it, weigh and collect each parcel, then deliver it with the recipient’s signature (e-POD). One route at a time.
                         </p>
 
                     </div>
@@ -328,11 +342,12 @@
                         <div class="active-toolbar">
 
                             <label class="compact-label">
-                                Status<select id="activeFilter"><option value="all">All active</option><option value="In Progress">In Progress</option></select>
+                                Status<select id="activeFilter"><option value="all">All stops</option><option value="remaining">Remaining stops</option></select>
                             </label>
 
                         </div>
 
+                        <div id="routeSummary"></div>
                         <div id="activeList" class="history-accordion-list active-accordion-list"></div>
 
                     </div>
@@ -359,7 +374,7 @@
                         </p>
 
                         <p class="map-caption">
-                            <span class="legend-dot pickup"></span> Pickup <span class="legend-dot dropoff"></span> Drop-off · Real driving route via OpenStreetMap (OSRM).
+                            <span class="legend-dot pickup"></span> Pickup <span class="legend-dot dropoff"></span> Drop-off · Numbered stops in visiting order · road route via OSRM.
                         </p>
 
                     </div>
@@ -369,6 +384,7 @@
             </section>
 
             <!-- DELIVERY HISTORY -->
+
             <section id="history" class="courier-section">
 
                 <div class="section-heading">
@@ -382,7 +398,7 @@
                         <h2>Delivery history</h2>
 
                         <p class="section-description">
-                            Your completed deliveries, newest first.
+                            Your delivered (and returned) orders, newest first, with the e-POD signature.
                         </p>
 
                     </div>
@@ -399,7 +415,7 @@
 
             <!-- FOOTER -->
             <footer>
-                CourierFlow <span>Courier workspace · Local demonstration</span>
+                CourierFlow <span>Courier workspace · Live data</span>
             </footer>
 
         </div>

@@ -13,6 +13,7 @@
     <title>Admin Panel — CourierFlow</title>
 
     <link rel="stylesheet" href="css/adminstyle.css">
+    <link rel="stylesheet" href="css/logistics.css">
 
     <script defer src="js/main.js"></script>
     <script defer src="js/admin.js"></script>
@@ -69,6 +70,10 @@
                 <span aria-hidden="true">↗</span> System Analytics
             </a>
 
+            <a href="#logistics" data-nav="logistics">
+                <span aria-hidden="true">€</span> Pricing &amp; Logistics
+            </a>
+
             <a href="#staff" data-nav="staff">
                 <span aria-hidden="true">♟</span> Staff Approvals <b id="navCount">0</b>
             </a>
@@ -114,6 +119,7 @@
         <div class="container">
 
             <p id="storageWarning" class="warning" role="status" hidden></p>
+            <p id="adminAuth" class="lg-banner warn" hidden>Log in with an administrator account to use the admin panel.</p>
 
             <!-- OVERVIEW / OPERATIONAL KPIS -->
 
@@ -231,6 +237,43 @@
 
                     </table>
 
+                </div>
+
+            </section>
+
+            <!-- PRICING & LOGISTICS KPIs (logistics engine, PHP API) -->
+
+            <section id="logistics">
+
+                <div class="section-heading">
+                    <div>
+                        <p class="tag">LOGISTICS ENGINE</p>
+                        <h2>Pricing &amp; logistics</h2>
+                        <p class="section-description">Price = Base fee + (Distance km × Rate per km) + (MAX(actual kg, m³ × 200) × Rate per kg)</p>
+                    </div>
+                </div>
+
+                <p id="laMessage" class="lg-banner info" role="status" hidden></p>
+
+                <div class="lg-grid">
+                    <form id="laPricingForm" class="lg-card">
+                        <h3>Order pricing</h3>
+                        <p class="lg-hint">Changes apply to new orders.</p>
+                        <div class="lg-form">
+                            <label>Base fee (€)<input id="laBase" type="number" min="0" step="0.01" required></label>
+                            <label>Rate per km (€)<input id="laKm" type="number" min="0" step="0.01" required></label>
+                            <label>Rate per kg (€)<input id="laKg" type="number" min="0" step="0.01" required></label>
+                        </div>
+                        <div class="lg-actions" style="margin-top:12px"><button class="lg-btn" type="submit">Save prices</button></div>
+                    </form>
+                    <div class="lg-card">
+                        <h3>Revenue by month</h3>
+                        <div id="laRevenue"><p class="lg-hint">Loading…</p></div>
+                    </div>
+                    <div class="lg-card lg-wide">
+                        <h3>Logistics KPIs</h3>
+                        <div id="laKpis" class="lg-kpis"><p class="lg-hint">Loading…</p></div>
+                    </div>
                 </div>
 
             </section>
@@ -369,9 +412,6 @@
 
             <footer>
                 CourierFlow
-                <button id="resetDemo" class="text-button">
-                    Reset demo data
-                </button>
                 <span>Admin panel · System governance</span>
             </footer>
 

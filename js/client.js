@@ -1,27 +1,22 @@
 // =====================================
 // COURIERFLOW - CLIENT PAGE
-// Products, order creation (Leaflet + OpenStreetMap) and order tracking.
-// Demo only: data is kept in this browser's localStorage.
+// Products, order creation with live price (Leaflet + OSRM), payment, tracking, RTO fee and e-POD.
+// All data comes from the PHP REST API (api/index.php) and the MySQL database.
 // =====================================
 
 (() => {
     "use strict";
 
-    const PRODUCTS_KEY = "cms_products";
-    const ORDERS_KEY = "cms_orders";
+    const api = window.CFApi;
+    const { esc, money, kg, num, date, pill } = api;
+    const $ = id => document.getElementById(id);
 
     // Initial map position: FEUP, Porto
     const DEFAULT_CENTER = [41.1780, -8.5980];
+    const REFRESH_MS = 10000;
 
-    const ACTIVE_STATUSES = ["Initiated", "In Progress"];
+    const ACTIVE_STATUSES = ["Pending", "Initiated", "In Progress", "RTO Hold"];
     const HISTORY_STATUSES = ["Completed", "Cancelled"];
-
-    const STATUS_CLASS = {
-        "Initiated": "status-available",
-        "In Progress": "status-picked_up",
-        "Completed": "status-delivered",
-        "Cancelled": "status-cancelled"
-    };
 
     const CATEGORY_LABELS = {
         electronics: "Electronics",
@@ -31,30 +26,9 @@
         other: "Other"
     };
 
-    const $ = id => document.getElementById(id);
-
-    const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => ({
-        "&": "&amp;",
-        "<": "&lt;",
-        ">": "&gt;",
-        "\"": "&quot;",
-        "'": "&#39;"
-    }[ch]));
-
-    // =====================================
-    // STORAGE (uses shared stores in main.js)
-    // =====================================
-
-    let products = getSharedProducts();
-    let orders = getSharedOrders();
-
-    function saveData() {
-        if (!saveSharedProducts(products) || !saveSharedOrders(orders)) {
-            toast("Unable to save data in this browser.");
-        }
-        products = getSharedProducts();
-        orders = getSharedOrders();
-    }
+    let products = [];
+    let orders = [];
+    let loggedIn = true;
 
     // =====================================
     // HELPERS
@@ -68,7 +42,23 @@
         el.textContent = message;
         el.hidden = false;
         clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => { el.hidden = true; }, 3500);
+        toastTimer = setTimeout(() => { el.hidden = true; }, 4500);
+    }
+
+    function banner(text, kind = "info") {
+        const box = $("clientMessage");
+        box.className = `lg-banner ${kind}`;
+        box.textContent = text || "";
+        box.hidden = !text;
+    }
+
+    function handleError(error) {
+        if (error.status === 401 || error.status === 403) {
+            loggedIn = false;
+            $("clientAuth").hidden = false;
+            return;
+        }
+        banner(error.message, "error");
     }
 
     function setError(inputId, errorId, message) {
@@ -81,53 +71,39 @@
         $(inputId).classList.remove("input-error");
     }
 
-    function formatDate(iso) {
-        const dt = new Date(iso);
-        if (!Number.isFinite(dt.getTime())) return String(iso || "");
-        const pad = n => String(n).padStart(2, "0");
-        return `${pad(dt.getDate())}/${pad(dt.getMonth() + 1)}/${dt.getFullYear()}, ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
-    }
-
-    function formatNumber(value) {
-        return String(Number((Number(value) || 0).toFixed(4)));
-    }
-
-    function formatCoords(point) {
-        return Array.isArray(point) ? point.join(", ") : "—";
-    }
-
-    function totalsOf(list) {
-        return list.reduce((sum, p) => ({
-            weight: sum.weight + (Number(p.weight_kg ?? p.weight) || 0),
-            volume: sum.volume + (Number(p.volume_m3 ?? p.volume) || 0)
-        }), { weight: 0, volume: 0 });
+    function categoryLabel(category) {
+        return CATEGORY_LABELS[category] || "Other";
     }
 
     // =====================================
-    // HEADER IDENTITY
+    // HEADER IDENTITY (GET /me)
     // =====================================
 
-    function renderHeaderIdentity() {
+    async function renderHeaderIdentity() {
         try {
-            const user = JSON.parse(sessionStorage.getItem("cms_current_user") || "null");
-            const name = user && (user.name || user.fullName || user.email);
-            if (!name) return;
-
-            $("clientWorkspaceLabel").textContent = `Client · ${name}`;
-
-            const initials = name.trim().split(/\s+/)
-                .map(w => w[0]).slice(0, 2).join("").toUpperCase();
-            $("clientAvatar").textContent = initials || "CL";
-        } catch {
-            /* keep defaults */
+            const me = await api.get("/me");
+            $("clientWorkspaceLabel").textContent = `Client · ${me.name}`;
+            $("clientAvatar").textContent = api.initials(me.name) || "CL";
+            if (me.role !== "client") {
+                $("clientAuth").textContent = `You are logged in as ${me.role}. Log in with a client account to use this page.`;
+                $("clientAuth").hidden = false;
+            }
+        } catch (e) {
+            handleError(e);
         }
     }
 
     // =====================================
-    // PRODUCTS
+    // PRODUCTS (GET/POST/DELETE /products)
     // =====================================
 
-    $("productForm").addEventListener("submit", event => {
+    async function loadProducts() {
+        products = await api.get("/products");
+        renderProducts();
+        renderStats();
+    }
+
+    $("productForm").addEventListener("submit", async event => {
         event.preventDefault();
 
         const description = $("productDescription").value.trim();
@@ -168,31 +144,24 @@
 
         if (!valid) return;
 
-        const nowIso = new Date().toISOString();
-        products.push({
-            id: crypto.randomUUID(),
-            description,
-            category,
-            weight_kg: weight,
-            volume_m3: volume,
-            weight,
-            volume,
-            created_at: nowIso,
-            createdAt: nowIso
-        });
-
-        saveData();
-        $("productForm").reset();
-        renderProducts();
-        renderStats();
-        toast(`Product "${description}" added.`);
+        try {
+            await api.post("/products", { description, category, weight_kg: weight, volume_m3: volume });
+            $("productForm").reset();
+            await loadProducts();
+            toast(`Product "${description}" added.`);
+        } catch (e) {
+            handleError(e);
+        }
     });
 
-    function removeProduct(id) {
-        products = products.filter(p => p.id !== id);
-        saveData();
-        renderProducts();
-        renderStats();
+    async function removeProduct(id) {
+        try {
+            await api.del(`/products/${id}`);
+            await loadProducts();
+            toast("Product removed.");
+        } catch (e) {
+            toast(e.message);
+        }
     }
 
     function renderProducts() {
@@ -206,18 +175,15 @@
                 <div class="client-product-row">
                     <div>
                         <strong>${esc(p.description)}</strong>
-                        <span class="history-item-tag">${esc(CATEGORY_LABELS[p.category] || "Other")} · ${formatNumber(p.weight)} kg · ${formatNumber(p.volume)} m³</span>
+                        <span class="history-item-tag">${esc(categoryLabel(p.category))} · ${num(p.weight_kg)} kg · ${num(p.volume_m3)} m³</span>
                     </div>
-                    <button type="button" class="btn btn-outline client-remove" data-remove="${esc(p.id)}" aria-label="Remove ${esc(p.description)}">Remove</button>
+                    <button type="button" class="btn btn-outline client-remove" data-remove="${p.id}" aria-label="Remove ${esc(p.description)}">Remove</button>
                 </div>`).join("");
         }
 
         // Product selection inside the order form (keep current selection)
         const selection = $("productSelection");
-        const checked = new Set(
-            Array.from(selection.querySelectorAll('input[name="selectedProducts"]:checked'))
-                .map(input => input.value)
-        );
+        const checked = new Set(selectedProductIds().map(String));
 
         if (products.length === 0) {
             selection.innerHTML = "<p>No products available. Register a product first.</p>";
@@ -227,22 +193,24 @@
 
         selection.innerHTML = products.map(p => `
             <label class="product-option">
-                <input type="checkbox" name="selectedProducts" value="${esc(p.id)}" ${checked.has(p.id) ? "checked" : ""}>
-                <span>${esc(p.description)} <small>· ${esc(CATEGORY_LABELS[p.category] || "Other")} · ${formatNumber(p.weight)} kg · ${formatNumber(p.volume)} m³</small></span>
+                <input type="checkbox" name="selectedProducts" value="${p.id}" ${checked.has(String(p.id)) ? "checked" : ""}>
+                <span>${esc(p.description)} <small>· ${esc(categoryLabel(p.category))} · ${num(p.weight_kg)} kg · ${num(p.volume_m3)} m³</small></span>
             </label>`).join("");
 
         updateProductDropdownLabel();
     }
 
+    function selectedProductIds() {
+        return Array.from(
+            $("productSelection").querySelectorAll('input[name="selectedProducts"]:checked'),
+            input => Number(input.value)
+        );
+    }
+
     // Dropdown summary text: reflects the current selection
     function updateProductDropdownLabel() {
         const label = $("productDropdownLabel");
-        if (!label) return;
-
-        const selected = Array.from(
-            $("productSelection").querySelectorAll('input[name="selectedProducts"]:checked'),
-            input => input.value
-        );
+        const selected = selectedProductIds();
 
         if (products.length === 0) {
             label.textContent = "No products available";
@@ -252,13 +220,15 @@
             const product = products.find(p => p.id === selected[0]);
             label.textContent = product ? product.description : "1 product selected";
         } else {
-            label.textContent = `${selected.length} products selected`;
+            const total = products.filter(p => selected.includes(p.id)).reduce((s, p) => s + p.weight_kg, 0);
+            label.textContent = `${selected.length} products selected · ${num(total)} kg`;
         }
     }
 
     $("productSelection").addEventListener("change", () => {
         $("orderProductsError").textContent = "";
         updateProductDropdownLabel();
+        invalidateQuote();
     });
 
     // Close the dropdown when clicking outside of it or pressing Escape
@@ -278,21 +248,20 @@
 
     $("productsList").addEventListener("click", event => {
         const button = event.target.closest("[data-remove]");
-        if (button) removeProduct(button.dataset.remove);
+        if (button) removeProduct(Number(button.dataset.remove));
     });
 
     // =====================================
-    // LEAFLET MAP (OpenStreetMap)
+    // LEAFLET MAP (click to pick A and B)
     // =====================================
 
-    const DEFAULT_MAP_MESSAGE = "Enter pickup and delivery coordinates to preview the route.";
+    const DEFAULT_MAP_MESSAGE = "Click the map to set the pickup (A), then the delivery (B).";
 
     let map = null;
     let markerLayer = null;
     let routeLayer = null;
-    let placeholderMarker = null;
-    let routeToken = 0;
     let routeBounds = null;
+    let nextPoint = "origin";
 
     function pin(label, dropoff) {
         return L.divIcon({
@@ -308,7 +277,7 @@
 
         if (typeof L === "undefined") {
             container.classList.add("map-unavailable");
-            container.textContent = "The map could not be loaded. Check your internet connection and reload the page.";
+            container.textContent = "The map could not be loaded. Type the coordinates instead.";
             $("mapMessage").textContent = "Map library unavailable.";
             return;
         }
@@ -330,9 +299,21 @@
         markerLayer = L.layerGroup().addTo(map);
         routeLayer = L.layerGroup().addTo(map);
 
-        placeholderMarker = L.marker(DEFAULT_CENTER, { title: "FEUP, Porto" })
-            .bindPopup("FEUP · Porto<br>Enter coordinates to place your pickup and delivery points.")
-            .addTo(markerLayer);
+        map.on("click", event => {
+            const lat = event.latlng.lat.toFixed(6);
+            const lng = event.latlng.lng.toFixed(6);
+            if (nextPoint === "origin") {
+                $("originLat").value = lat;
+                $("originLng").value = lng;
+                nextPoint = "destination";
+            } else {
+                $("destLat").value = lat;
+                $("destLng").value = lng;
+                nextPoint = "origin";
+            }
+            invalidateQuote();
+            updateMap();
+        });
 
         $("mapMessage").textContent = DEFAULT_MAP_MESSAGE;
 
@@ -358,11 +339,9 @@
         return [lat, lng];
     }
 
-    function updateMap() {
+    // Markers + dashed straight line; the real road route is drawn after "Get price" (server uses OSRM).
+    function updateMap(geometry) {
         if (!map) return;
-
-        routeToken++;
-        const token = routeToken;
 
         markerLayer.clearLayers();
         routeLayer.clearLayers();
@@ -370,13 +349,6 @@
 
         const origin = peekPoint("originLat", "originLng");
         const destination = peekPoint("destLat", "destLng");
-
-        if (!origin && !destination) {
-            placeholderMarker.addTo(markerLayer);
-            map.setView(DEFAULT_CENTER, 12);
-            $("mapMessage").textContent = DEFAULT_MAP_MESSAGE;
-            return;
-        }
 
         if (origin) {
             L.marker(origin, { icon: pin("A", false), title: "Pickup" })
@@ -391,70 +363,27 @@
         }
 
         if (!origin || !destination) {
-            map.setView(origin || destination, 14);
-            $("mapMessage").textContent = "Enter both coordinates to preview the route.";
+            $("mapMessage").textContent = origin ? "Now click the delivery location (B)." : DEFAULT_MAP_MESSAGE;
             return;
         }
 
-        drawRoute(origin, destination, token);
-    }
+        const line = geometry && geometry.length > 1
+            ? L.polyline(geometry, { color: "#2563eb", weight: 5, opacity: 0.85 })
+            : L.polyline([origin, destination], { color: "#64748b", weight: 3, dashArray: "6 8" });
+        line.addTo(routeLayer);
 
-    async function drawRoute(origin, destination, token) {
-        // Straight line first (instant), replaced by the driving route when available
-        const straight = L.polyline([origin, destination], {
-            color: "#64748b",
-            weight: 3,
-            dashArray: "6 8"
-        }).addTo(routeLayer);
-
-        routeBounds = L.latLngBounds([origin, destination]);
+        routeBounds = line.getBounds();
         map.invalidateSize();
         map.fitBounds(routeBounds, { padding: [45, 45], maxZoom: 15 });
-
-        $("mapMessage").textContent = "Calculating driving route…";
-
-        try {
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 7000);
-
-            // OSRM expects [longitude, latitude]
-            const url = `https://router.project-osrm.org/route/v1/driving/${origin[1]},${origin[0]};${destination[1]},${destination[0]}?overview=full&geometries=geojson`;
-            const response = await fetch(url, { signal: controller.signal });
-            clearTimeout(timer);
-
-            if (!response.ok) throw new Error("Routing request failed");
-            const data = await response.json();
-            if (token !== routeToken) return;
-
-            if (data.code !== "Ok" || !data.routes || !data.routes.length) {
-                throw new Error("No route returned");
-            }
-
-            const route = data.routes[0];
-            routeLayer.removeLayer(straight);
-
-            const line = L.polyline(
-                route.geometry.coordinates.map(c => [c[1], c[0]]),
-                { color: "#2563eb", weight: 5, opacity: 0.85 }
-            ).addTo(routeLayer);
-
-            routeBounds = line.getBounds();
-            map.fitBounds(routeBounds, { padding: [45, 45], maxZoom: 15 });
-
-            const km = (route.distance / 1000).toFixed(1);
-            const minutes = Math.max(1, Math.round(route.duration / 60));
-            $("mapMessage").textContent = `Driving route: ${km} km (~${minutes} min)`;
-        } catch {
-            if (token !== routeToken) return;
-            $("mapMessage").textContent = "Straight line shown (driving route unavailable).";
-        }
+        if (!geometry) $("mapMessage").textContent = "Click “Get price” to calculate the road route and the price.";
     }
 
     let previewTimer = null;
     ["originLat", "originLng", "destLat", "destLng"].forEach(id => {
         $(id).addEventListener("input", () => {
+            invalidateQuote();
             clearTimeout(previewTimer);
-            previewTimer = setTimeout(updateMap, 450);
+            previewTimer = setTimeout(() => updateMap(), 450);
         });
     });
 
@@ -467,10 +396,16 @@
     });
 
     // =====================================
-    // CREATE ORDER
+    // PRICE QUOTE + CREATE ORDER (POST /pricing/quote, POST /orders)
     // =====================================
 
-    function readCoordinates() {
+    function invalidateQuote() {
+        $("quoteBox").innerHTML = "";
+        $("placeOrder").disabled = true;
+    }
+
+    // Validates the form and returns the request body, or null (errors shown next to the fields).
+    function readShipment(requireAddresses) {
         const fields = [
             ["originLat", "originLatError", -90, 90],
             ["originLng", "originLngError", -180, 180],
@@ -481,6 +416,10 @@
         const values = {};
         let valid = true;
 
+        const ids = selectedProductIds();
+        $("orderProductsError").textContent = ids.length === 0 ? "Please select at least one product." : "";
+        if (ids.length === 0) valid = false;
+
         fields.forEach(([id, errorId, min, max]) => {
             clearError(id, errorId);
 
@@ -488,156 +427,236 @@
             const number = Number(raw);
 
             if (raw === "" || !Number.isFinite(number) || number < min || number > max) {
-                setError(id, errorId, `Enter a number between ${min} and ${max}.`);
+                setError(id, errorId, raw === "" ? "Click the map or enter a value." : `Enter a number between ${min} and ${max}.`);
                 valid = false;
             } else {
                 values[id] = number;
             }
         });
 
-        if (!valid) return null;
-
-        if (values.originLat === values.destLat && values.originLng === values.destLng) {
-            setError("destLat", "destLatError", "Destination must differ from the origin.");
-            return null;
+        ["originAddress", "destAddress"].forEach(id => clearError(id, id + "Error"));
+        if (requireAddresses) {
+            ["originAddress", "destAddress"].forEach(id => {
+                if ($(id).value.trim() === "") {
+                    setError(id, id + "Error", "Write the address so the courier can find it.");
+                    valid = false;
+                }
+            });
         }
 
+        if (valid && values.originLat === values.destLat && values.originLng === values.destLng) {
+            setError("destLat", "destLatError", "Destination must differ from the origin.");
+            valid = false;
+        }
+
+        if (!valid) return null;
+
         return {
-            origin: [values.originLat, values.originLng],
-            destination: [values.destLat, values.destLng]
+            product_ids: ids,
+            origin_address: $("originAddress").value.trim(),
+            destination_address: $("destAddress").value.trim(),
+            origin_lat: values.originLat,
+            origin_lng: values.originLng,
+            destination_lat: values.destLat,
+            destination_lng: values.destLng
         };
     }
 
+    async function getQuote() {
+        const shipment = readShipment(false);
+        if (!shipment) return;
+        clearTimeout(previewTimer);
+        $("getQuote").disabled = true;
+        try {
+            const q = await api.post("/pricing/quote", shipment);
+            updateMap(q.geometry);
+            $("mapMessage").textContent = `${q.distance_source === "osrm" ? "Driving route" : "Straight line (routing unavailable)"}: ${q.distance_km} km`;
+            $("quoteBox").innerHTML = `<table class="lg-table">
+                <tr><td>Base fee</td><td>${money(q.base_fee)}</td></tr>
+                <tr><td>Distance ${q.distance_km} km ${q.distance_source === "osrm" ? "(OSRM road)" : "(straight line)"}</td><td>${money(q.distance_fee)}</td></tr>
+                <tr><td>Chargeable weight MAX(${num(q.actual_weight_kg)} kg, ${num(q.volume_m3)} m³ × 200 = ${num(q.volumetric_weight_kg)} kg) = ${num(q.chargeable_weight_kg)} kg</td><td>${money(q.weight_fee)}</td></tr>
+                <tr class="total"><td>Total</td><td>${money(q.total_price)}</td></tr></table>`;
+            $("placeOrder").disabled = false;
+        } catch (e) {
+            handleError(e);
+        } finally {
+            $("getQuote").disabled = false;
+        }
+    }
+
+    $("getQuote").addEventListener("click", getQuote);
+    ["originAddress", "destAddress"].forEach(id => $(id).addEventListener("input", () => clearError(id, id + "Error")));
+
     function resetOrderForm() {
         $("orderForm").reset();
-        ["originLat", "originLng", "destLat", "destLng"].forEach(id => {
+        ["originLat", "originLng", "destLat", "destLng", "originAddress", "destAddress"].forEach(id => {
             clearError(id, id + "Error");
         });
         $("orderProductsError").textContent = "";
         $("productDropdown").open = false;
+        nextPoint = "origin";
+        invalidateQuote();
         updateProductDropdownLabel();
         updateMap();
     }
 
     $("clearOrder").addEventListener("click", resetOrderForm);
 
-    $("orderForm").addEventListener("submit", event => {
+    $("orderForm").addEventListener("submit", async event => {
         event.preventDefault();
-
-        const selectedIds = Array.from(
-            document.querySelectorAll('input[name="selectedProducts"]:checked'),
-            input => input.value
-        );
-
-        $("orderProductsError").textContent =
-            selectedIds.length === 0 ? "Please select at least one product." : "";
-
-        const coordinates = readCoordinates();
-
-        if (selectedIds.length === 0 || !coordinates) return;
-
-        const nowIso = new Date().toISOString();
-        const selectedProducts = products.filter(p => selectedIds.includes(p.id));
-        const order = normalizeOrder({
-            id: "CF-" + Math.floor(1050 + Math.random() * 8900),
-            products: selectedProducts,
-            origin_lat: coordinates.origin[0],
-            origin_long: coordinates.origin[1],
-            dest_lat: coordinates.destination[0],
-            dest_long: coordinates.destination[1],
-            origin: coordinates.origin,
-            destination: coordinates.destination,
-            status: "Initiated",
-            attempt: 1,
-            created_at: nowIso,
-            createdAt: nowIso,
-            events: [
-                { status: "Initiated", at: nowIso, attempt: 1 }
-            ]
-        });
-
-        orders.unshift(order);
-        saveData();
-
-        resetOrderForm();
-        renderOrders();
-        renderStats();
-        toast(`Order ${order.id} created (status: Initiated) and sent to Courier pool.`);
-        location.hash = "#orders";
+        const shipment = readShipment(true);
+        if (!shipment) return;
+        $("placeOrder").disabled = true;
+        try {
+            const result = await api.post("/orders", shipment);
+            resetOrderForm();
+            await loadOrders();
+            toast(`Order #${result.order.id} created (${money(result.order.total_price)}). Pay it to send it to the nearest courier.`);
+            location.hash = "#orders";
+        } catch (e) {
+            handleError(e);
+            $("placeOrder").disabled = false;
+        }
     });
 
     // =====================================
-    // ORDERS
+    // ORDERS (GET /orders, payment and RTO fee)
     // =====================================
 
-    function renderOrderItem(order) {
-        const items = Array.isArray(order.products) ? order.products : [];
-        const totals = totalsOf(items);
-        const count = items.length;
-        const statusClass = STATUS_CLASS[order.status] || "status-available";
-        const attemptNum = order.attempt || 1;
-        const wasCancelled = Array.isArray(order.events) && order.events.some(e => e.status === "Cancelled");
-        const hasSig = order.signature && String(order.signature).startsWith("data:image/");
+    async function loadOrders() {
+        orders = await api.get("/orders");
+        loggedIn = true;
+        $("clientAuth").hidden = true;
+        renderOrders();
+        renderStats();
+    }
 
-        return `<details class="history-item" name="client-order" data-id="${esc(order.id)}">
+    function totalsOf(order) {
+        if (order.products.length) {
+            return order.products.reduce((sum, p) => ({
+                weight: sum.weight + p.weight_kg * p.quantity,
+                volume: sum.volume + p.volume_m3 * p.quantity
+            }), { weight: 0, volume: 0 });
+        }
+        return { weight: order.declared_weight_kg, volume: order.volume_m3 };
+    }
+
+    function orderActions(order) {
+        if (order.status === "Pending" && order.payment_status !== "Paid") {
+            return `<div class="order-actions-row">
+                <button type="button" class="btn btn-primary" data-pay="${order.id}">Pay ${money(order.total_price)} (demo)</button>
+                <span class="subtle">Orders are offered to couriers only after payment.</span></div>`;
+        }
+        if (order.status === "Pending") {
+            return `<p class="lg-banner info">Paid. Looking for the nearest available courier…${order.passed_count ? ` (${order.passed_count} courier(s) passed so far)` : ""}</p>`;
+        }
+        if (order.rto) {
+            return `<div class="lg-banner warn"><strong>Shipment on hold (Return to Origin).</strong><br>${esc(order.rto.message)}
+                <div class="lg-actions" style="margin-top:8px">
+                    <button type="button" class="lg-btn" data-rto="${order.id}" data-resolution="deliver">Pay ${money(order.rto.amount_due)} &amp; deliver</button>
+                    <button type="button" class="lg-btn outline" data-rto="${order.id}" data-resolution="return">Pay ${money(order.rto.amount_due)} &amp; return to origin</button>
+                </div></div>`;
+        }
+        return "";
+    }
+
+    function renderOrderItem(order, isOpen) {
+        const items = order.products;
+        const totals = totalsOf(order);
+        const count = items.length;
+        const hasSig = Boolean(order.signature_url);
+
+        return `<details class="history-item" name="client-order" data-id="${order.id}" ${isOpen ? "open" : ""}>
             <summary class="history-summary">
                 <div class="history-summary-left">
                     <span class="history-chevron" aria-hidden="true">▸</span>
-                    <strong class="history-id">${esc(order.id)}</strong>
-                    <span class="history-item-tag">${count} product${count === 1 ? "" : "s"} · ${formatNumber(totals.weight)} kg · ${formatNumber(totals.volume)} m³</span>
+                    <strong class="history-id">#${order.id}</strong>
+                    <span class="history-item-tag">${count ? `${count} product${count === 1 ? "" : "s"} · ` : ""}${num(totals.weight)} kg · ${num(totals.volume)} m³</span>
                 </div>
                 <div class="history-summary-right">
-                    <span class="history-item-tag">Attempt #${attemptNum}</span>
-                    ${wasCancelled && order.status === "Initiated" ? '<span class="order-status status-cancelled">Returned after cancellation</span>' : ''}
-                    <span class="history-date">${esc(formatDate(order.created_at || order.createdAt))}</span>
-                    <span class="order-status ${statusClass}">${esc(order.status)}</span>
-                    ${hasSig ? '<span class="pod-pill">✍ e-POD</span>' : ''}
+                    <span class="fee">${money(order.total_price)}</span>
+                    <span class="history-date">${esc(date(order.created_at))}</span>
+                    ${order.status === "Pending" ? `<span class="history-item-tag">${esc(order.payment_status)}</span>` : ""}
+                    ${pill(order.status)}
+                    ${hasSig ? '<span class="pod-pill">✍ e-POD</span>' : ""}
                 </div>
             </summary>
             <div class="history-body">
+                ${orderActions(order)}
                 <div class="history-stops-grid">
                     <div class="stop">
                         <span class="stop-letter">A</span>
                         <h4>Pick up from</h4>
-                        ${order.pickup?.address ? `<p>${esc(order.pickup.address)}</p>` : ""}
-                        <p class="subtle">GPS: ${esc(order.origin_lat ?? order.origin?.[0])}, ${esc(order.origin_long ?? order.origin?.[1])}</p>
+                        <p>${esc(order.origin_address)}</p>
+                        <p class="subtle">GPS: ${order.origin.join(", ")}</p>
                     </div>
                     <div class="stop drop">
                         <span class="stop-letter">B</span>
-                        <h4>Deliver to</h4>
-                        ${order.drop?.address ? `<p>${esc(order.drop.address)}</p>` : ""}
-                        <p class="subtle">GPS: ${esc(order.dest_lat ?? order.destination?.[0])}, ${esc(order.dest_long ?? order.destination?.[1])}</p>
+                        <h4>${order.status === "Completed" ? "Delivered to" : "Deliver to"}</h4>
+                        <p>${esc(order.destination_address)}</p>
+                        <p class="subtle">GPS: ${order.destination.join(", ")}</p>
                     </div>
                 </div>
-                <div>
+                <div class="order-facts">
+                    <div><span>Price</span>${money(order.total_price)} · ${esc(order.payment_status)}</div>
+                    <div><span>Distance</span>${order.distance_km} km</div>
+                    <div><span>Weight</span>declared ${kg(order.declared_weight_kg)}${order.actual_weight_kg !== null ? ` · measured ${kg(order.actual_weight_kg)}` : ""}</div>
+                    <div><span>Courier</span>${esc(order.courier_name || "Not assigned yet")}</div>
+                    <div><span>Vehicle</span>${order.vehicle ? `${esc(order.vehicle.vehicle_type)} · ${esc(order.vehicle.model)}` : "—"}</div>
+                </div>
+                ${count ? `<div>
                     <h4>Products</h4>
                     <ul class="client-order-products">
-                        ${items.map(p => `<li><strong>${esc(p.description)}</strong> <span>${esc(CATEGORY_LABELS[p.category] || "Other")} · ${formatNumber(p.weight_kg ?? p.weight)} kg · ${formatNumber(p.volume_m3 ?? p.volume)} m³</span></li>`).join("")}
+                        ${items.map(p => `<li><strong>${esc(p.description)}</strong> <span>${esc(categoryLabel(p.category))} · ${num(p.weight_kg)} kg · ${num(p.volume_m3)} m³</span></li>`).join("")}
                     </ul>
+                </div>` : ""}
+                <div class="history-timeline-box" style="padding-left:0">
+                    <h4>Timeline</h4>
+                    <div class="timeline">
+                        ${order.timeline.map(e => `<p>${esc(e.label)} · ${esc(date(e.at))}</p>`).join("")}
+                    </div>
                 </div>
                 ${hasSig ? `
                 <div class="proof-card history-pod-box" style="margin-top: 12px;">
                     <h4>Electronic Proof of Delivery (e-POD)</h4>
-                    <img src="${order.signature}" alt="Proof of delivery for ${esc(order.id)}" class="signature-preview-img">
+                    <img src="${esc(order.signature_url)}" alt="Proof of delivery for order #${order.id}" class="signature-preview-img">
                 </div>` : ""}
             </div>
         </details>`;
     }
 
     function renderOrders() {
-        const newestFirst = (a, b) => Date.parse(b.created_at || b.createdAt) - Date.parse(a.created_at || a.createdAt);
-
-        const active = orders.filter(o => ACTIVE_STATUSES.includes(o.status)).sort(newestFirst);
-        const history = orders.filter(o => HISTORY_STATUSES.includes(o.status)).sort(newestFirst);
+        const openIds = new Set(Array.from(document.querySelectorAll("#ordersList details[open], #orderHistoryList details[open]"), d => d.dataset.id));
+        const active = orders.filter(o => ACTIVE_STATUSES.includes(o.status));
+        const history = orders.filter(o => HISTORY_STATUSES.includes(o.status));
 
         $("ordersList").innerHTML = active.length
-            ? active.map(renderOrderItem).join("")
+            ? active.map(o => renderOrderItem(o, openIds.has(String(o.id)))).join("")
             : `<div class="empty-state"><strong>No active orders</strong>Create an order to see it here.</div>`;
 
         $("orderHistoryList").innerHTML = history.length
-            ? history.map(renderOrderItem).join("")
-            : `<div class="empty-state"><strong>No completed orders yet</strong>Completed and cancelled orders will appear here.</div>`;
+            ? history.map(o => renderOrderItem(o, openIds.has(String(o.id)))).join("")
+            : `<div class="empty-state"><strong>No completed orders yet</strong>Delivered and returned orders will appear here.</div>`;
     }
+
+    document.addEventListener("click", async event => {
+        const button = event.target.closest("[data-pay], [data-rto]");
+        if (!button) return;
+        button.disabled = true;
+        try {
+            if (button.dataset.pay) {
+                const r = await api.post(`/orders/${button.dataset.pay}/demo-pay`);
+                toast(r.dispatched ? "Payment received. The nearest courier has 60 seconds to accept." : "Payment received. Waiting for an available courier.");
+            } else {
+                const r = await api.post(`/orders/${button.dataset.rto}/rto/demo-pay`, { resolution: button.dataset.resolution });
+                toast(r.resolution === "deliver" ? "Fee paid. Your parcel is released for delivery." : "Fee paid. Your parcel will be returned to the origin.");
+            }
+            await loadOrders();
+        } catch (e) {
+            button.disabled = false;
+            handleError(e);
+        }
+    });
 
     // =====================================
     // DASHBOARD / SIDEBAR COUNTS
@@ -657,7 +676,7 @@
     }
 
     // =====================================
-    // NAVIGATION (same behaviour as the courier page)
+    // NAVIGATION
     // =====================================
 
     function nav() {
@@ -677,24 +696,16 @@
 
     window.addEventListener("hashchange", nav);
 
-    window.addEventListener("storage", event => {
-        if (event.key === PRODUCTS_KEY || event.key === ORDERS_KEY || event.key === null) {
-            products = getSharedProducts();
-            orders = getSharedOrders();
-            renderProducts();
-            renderOrders();
-            renderStats();
-        }
-    });
-
     // =====================================
     // INITIALIZATION
     // =====================================
 
-    renderHeaderIdentity();
     renderProducts();
     renderOrders();
-    renderStats();
     initMap();
     nav();
+    renderHeaderIdentity();
+    Promise.all([loadProducts(), loadOrders()]).catch(handleError);
+    // Status changes made by couriers (accepted, picked up, delivered, RTO) appear without reloading.
+    setInterval(() => { if (loggedIn) loadOrders().catch(() => {}); }, REFRESH_MS);
 })();

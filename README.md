@@ -16,12 +16,12 @@ Courier Management System (Sprint 1 Frontend Prototype) developed for the Enterp
 │   ├── teams.css                            # Teams page styling
 │   └── vehicles.css                         # Fleet & vehicles page styling
 ├── js/                                      # Client-side scripts
-│   ├── main.js                              # Authentication, navigation, shared utilities & seed data
-│   ├── client.js                            # Client portal (products, order creation, active & completed orders)
-│   ├── courier.js                           # Courier workspace (Initiated -> In Progress -> Completed/Cancelled, e-POD)
+│   ├── main.js                              # Shared utilities, CFApi (PHP REST API helper), public stats, demo login
+│   ├── client.js                            # Client portal: products, order + live price, payment, tracking, RTO fee, e-POD (API)
+│   ├── courier.js                           # Courier: 60 s proposals, route pooling + vehicle check, stops, re-weighing, e-POD, history (API)
 │   ├── vehicles.js                          # Shared fleet pool & vehicle registration
 │   ├── staff.js                             # Staff panel (courier & vehicle approvals, document expiry alerts)
-│   └── admin.js                             # Admin panel (staff approvals, profile & system-wide analytics)
+│   └── admin.js                             # Admin: KPIs, analytics, pricing, staff approvals, personal info (API)
 ├── ER diagram (first draft).drawio.png      # Entity-Relationship (ER) diagram
 ├── index.html                               # Public landing page
 ├── login.html                               # User login
@@ -45,4 +45,47 @@ Courier Management System (Sprint 1 Frontend Prototype) developed for the Enterp
 
 ## Running the Application
 
-Open `index.html` in any modern web browser or serve the directory using a local HTTP server (e.g., `python3 -m http.server 8000` or VS Code Live Server).
+The client, courier and admin pages read and write their data through the PHP API, so they need PHP + MySQL (see *Logistics Engine* below). On macOS with XAMPP: start MySQL in XAMPP, then run `./start-local.sh` and open the printed login link. The staff and vehicles pages are still the Sprint 1 localStorage prototype.
+
+## Logistics Engine (Sprint 2 backend)
+
+PHP 8 REST API in `api/` that implements pricing (spec §5), WP2 route pooling, WP3 dispatch queue, WP4 re-weighting / Return to Origin, and logistics statistics. Architecture is 3-tier: **Controllers** (`api/src/Controllers`, REST routing) → **Services** (`api/src/Services`, business rules = BLL) → **Repositories** (`api/src/Repositories`, PDO prepared statements = DAL).
+
+### Setup
+1. Import `database/schema.sql`, then `database/seed_logistics.sql` (sample couriers, vehicles and orders) in phpMyAdmin.
+   Existing database from before the logistics engine? Run `database/migrations/002_logistics_engine.sql` instead of re-creating it.
+   Existing database from before the merged client/courier/admin pages? Also run `database/migrations/003_user_department.sql`.
+2. XAMPP/Apache: open `http://localhost/<project-folder>/courier.html` (`api/.htaccess` routes `/api/...` to `api/index.php`).
+   Without Apache: `php -S localhost:8000 tests/dev_server.php` from the project root. It also has a **dev-only** login shortcut: `http://localhost:8000/__dev/login?email=courier@courier.demo`.
+3. The API reads the logged-in user from `$_SESSION['user_id']` (set by the login module) — see `api/src/Http/Auth.php`.
+
+Optional environment variables: `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `CF_OSRM_URL` (`off` = straight-line distances), `CF_PROPOSAL_SECONDS` (default 60), `CF_DEMO_PAYMENTS` (`0` disables the payment stand-in).
+
+### Endpoints
+| Method & path | Who | What |
+| :--- | :--- | :--- |
+| `GET /api/pricing` · `POST /api/pricing/quote` | anyone | Current rates · price breakdown for a shipment |
+| `PUT /api/admin/pricing` | admin | Change base fee, rate per km, rate per kg |
+| `POST /api/orders` · `GET /api/orders` · `GET /api/orders/{id}` | client | Create (priced with OSRM distance), list, track |
+| `POST /api/orders/{id}/demo-pay` | client | **Stand-in for MockGateway (WP1)**: marks paid and dispatches |
+| `GET /api/courier/proposals` | courier | Proposals with seconds left (also expires old ones and re-dispatches) |
+| `POST /api/proposals/{id}/accept` · `/decline` | courier | Answer within 60 s; decline goes to the next nearest courier |
+| `GET /api/courier/pool` · `POST /api/routes/preview` | courier | Accepted orders + vehicles · live capacity check |
+| `POST /api/routes` · `GET /api/routes` · `GET /api/routes/{id}` | courier | Create pooled route (capacity validated) · list · stops + map geometry |
+| `POST /api/routes/{id}/start` · `/cancel` · `/stops/{stop}/complete` | courier | Run the route; drop-off = order Completed + e-POD + new courier position |
+| `POST /api/orders/{id}/reweigh` | courier | Submit measured weight; heavier → RTO Hold |
+| `POST /api/orders/{id}/rto/demo-pay` | client | Pay the RTO fee (`resolution`: `deliver` or `return`) |
+| `GET /api/stats/public` · `GET /api/stats/logistics` | anyone · staff/admin | Public numbers · logistics KPIs |
+| `GET /api/me` · `PUT /api/me` | any logged-in user | Own profile (page header, admin "Personal information") |
+| `GET /api/products` · `POST /api/products` · `DELETE /api/products/{id}` | client | Product catalogue; `POST /api/orders` and the quote accept `product_ids` (weight and volume are summed) |
+| `GET /api/courier/orders` | courier | Every order the courier accepted, with products, vehicle, timeline and e-POD (delivery history) |
+| `GET /api/admin/overview` | admin | Users by role/approval, fleet, order value, all orders with courier and vehicle |
+| `GET/POST /api/admin/staff` · `PUT/DELETE /api/admin/staff/{id}` · `POST .../{id}/approve` · `/reject` | admin | Staff directory and approvals |
+
+For the payment module (WP1): after a successful MockGateway payment, set the order to Paid and call `DispatchService::dispatchOrder($orderId)`; for RTO fees call `ReweighService::settle($clientId, $orderId, $resolution, $gatewayReference)`.
+
+### Tests
+```bash
+php tests/logistics_unit.php          # pricing (spec example = €9.70), capacity, stop order — no DB needed
+php tests/logistics_integration.php   # full flow on local MySQL, rolled back at the end
+```

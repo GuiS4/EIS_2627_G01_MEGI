@@ -93,7 +93,7 @@ The client pays on a MockGateway checkout page (our gateway uses MockGateway's *
 3. MockGateway sends the client back to `client.html?payment_intent=…`. `POST /api/payments/confirm` asks MockGateway `verify` for the **real** status — the `redirect_status` in the URL is never trusted for a success.
 4. Success → order `Paid` and offered to the nearest courier (`DispatchService::dispatchOrder`). For an RTO fee → `ReweighService::settle()` releases or returns the parcel.
 
-**Setup:** copy `api/config.example.php` to `api/config.local.php` (ignored by git) and fill in `mockgateway_slug` and `mockgateway_key` (ask Noah). No internet during the demo? Set `'payment_mode' => 'simulation'`: `payment-simulator.html` then replaces the MockGateway page.
+**Setup:** nothing to do — the team's MockGateway sandbox (test key, no real money) is built into `api/src/Config.php`. To use another gateway or other DB settings, copy `api/config.example.php` to `api/config.local.php` (ignored by git). No internet during the demo? Set `'payment_mode' => 'simulation'` there: `payment-simulator.html` then replaces the MockGateway page.
 
 ### Tests
 ```bash

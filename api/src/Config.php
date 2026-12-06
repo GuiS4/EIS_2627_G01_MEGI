@@ -41,13 +41,18 @@ final class Config {
     }
 
     // ---- WP1 payments (MockGateway) ----
+    // The team's MockGateway sandbox. It is only a TEST key for a payment simulator (no real money),
+    // so it is kept here on purpose: payments work for everyone right after cloning the repository.
+    // A different gateway can be set in api/config.local.php or with CF_MOCKGATEWAY_SLUG / CF_MOCKGATEWAY_KEY.
+    private const MOCKGATEWAY_SLUG = 'stripe-abkag9';
+    private const MOCKGATEWAY_TEST_KEY = 'sk_test_AH307tGjz6EITgCwnUBmth9wROfyg6kKRUVKK7pXClKlEufk5CJrci6po8yx9NPfZfbbFl14c6MUgMdZi44EjyBG8Ja8vxDzBG5';
 
     public static function mockGatewaySlug(): string {
-        return (string)(getenv('CF_MOCKGATEWAY_SLUG') ?: self::local('mockgateway_slug', ''));
+        return (string)(getenv('CF_MOCKGATEWAY_SLUG') ?: self::local('mockgateway_slug', self::MOCKGATEWAY_SLUG));
     }
 
     public static function mockGatewayKey(): string {
-        return (string)(getenv('CF_MOCKGATEWAY_KEY') ?: self::local('mockgateway_key', ''));
+        return (string)(getenv('CF_MOCKGATEWAY_KEY') ?: self::local('mockgateway_key', self::MOCKGATEWAY_TEST_KEY));
     }
 
     // 'mockgateway' (normal) or 'simulation' (offline fallback for the live demo, see payment-simulator.html)

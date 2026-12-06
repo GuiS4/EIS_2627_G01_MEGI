@@ -6,6 +6,7 @@ require __DIR__ . '/src/bootstrap.php';
 
 use CourierFlow\Container;
 use CourierFlow\Controllers\LogisticsController;
+use CourierFlow\Controllers\PaymentController;
 use CourierFlow\Controllers\PlatformController;
 use CourierFlow\Database;
 use CourierFlow\Http\Request;
@@ -20,6 +21,7 @@ try {
     $router = new Router();
     (new LogisticsController($container))->register($router);
     (new PlatformController($container))->register($router);
+    (new PaymentController($container))->register($router);
     $router->dispatch(Request::fromGlobals());
 } catch (LogisticsException $e) {
     Response::error($e->getMessage(), $e->status(), $e->details());

@@ -30,6 +30,21 @@ final class PaymentRepository {
         return (int)$this->pdo->lastInsertId();
     }
 
+    // ---- WP1: link our payment row to the MockGateway payment id ----
+
+    public function findByGatewayReference(string $gatewayReference): ?array {
+        $stmt = $this->pdo->prepare('SELECT * FROM payments WHERE gateway_reference = :ref');
+        $stmt->execute(['ref' => $gatewayReference]);
+        return $stmt->fetch() ?: null;
+    }
+
+    // Stores the gateway's payment id right after the payment was started at MockGateway.
+    public function attachGatewayReference(int $paymentId, string $gatewayReference): bool {
+        $stmt = $this->pdo->prepare("UPDATE payments SET gateway_reference = :ref WHERE id = :id AND status = 'Pending' AND gateway_reference IS NULL");
+        $stmt->execute(['ref' => $gatewayReference, 'id' => $paymentId]);
+        return $stmt->rowCount() === 1;
+    }
+
     // Only the Payment BLL should call this after authoritative gateway verification.
     public function finalize(int $paymentId, string $status, ?string $gatewayReference): bool {
         if (!in_array($status, ['Succeeded','Failed'], true)) throw new InvalidArgumentException('Invalid payment status');

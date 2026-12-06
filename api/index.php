@@ -5,6 +5,8 @@ declare(strict_types=1);
 require __DIR__ . '/src/bootstrap.php';
 
 use CourierFlow\Container;
+use CourierFlow\Controllers\AuthController;
+use CourierFlow\Controllers\CoreApiController;
 use CourierFlow\Controllers\LogisticsController;
 use CourierFlow\Controllers\PlatformController;
 use CourierFlow\Database;
@@ -13,11 +15,21 @@ use CourierFlow\Http\Response;
 use CourierFlow\Http\Router;
 use CourierFlow\Support\LogisticsException;
 
-if (session_status() !== PHP_SESSION_ACTIVE) session_start();
+if (session_status() !== PHP_SESSION_ACTIVE) {
+    session_set_cookie_params([
+        'lifetime' => 0,
+        'path' => '/',
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
+    session_start();
+}
 
 try {
     $container = new Container(Database::connection());
     $router = new Router();
+    (new AuthController($container))->register($router);
+    (new CoreApiController($container))->register($router);
     (new LogisticsController($container))->register($router);
     (new PlatformController($container))->register($router);
     $router->dispatch(Request::fromGlobals());

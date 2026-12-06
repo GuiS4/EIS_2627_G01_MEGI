@@ -71,6 +71,79 @@ final class OrderService {
         return ['order' => $this->enrich([self::publicView($this->orders->findById($id))])[0], 'pricing' => $quote];
     }
 
+    /** Updates an unpaid Pending order and recalculates distance and price. */
+    public function update(array $actor, int $orderId, array $in): array {
+        $existing = $this->orders->findById($orderId) ?? throw LogisticsException::notFound('Order');
+        if ($actor['role'] !== 'admin' && (int)$existing['client_id'] !== (int)$actor['id']) {
+            throw LogisticsException::forbidden('You can only edit your own orders.');
+        }
+        if ($existing['status'] !== 'Pending' || !in_array($existing['payment_status'], ['Unpaid', 'Failed'], true)) {
+            throw LogisticsException::conflict('Only unpaid pending orders can be edited.');
+        }
+
+        $origin = trim((string)($in['origin_address'] ?? $existing['origin_address']));
+        $destination = trim((string)($in['destination_address'] ?? $existing['destination_address']));
+        if ($origin === '' || $destination === '' || mb_strlen($origin) > 255 || mb_strlen($destination) > 255) {
+            throw LogisticsException::invalid('origin_address and destination_address are required (max 255 chars)');
+        }
+
+        $payload = [
+            'origin_lat' => $in['origin_lat'] ?? $existing['origin_lat'],
+            'origin_lng' => $in['origin_lng'] ?? $existing['origin_lng'],
+            'destination_lat' => $in['destination_lat'] ?? $existing['destination_lat'],
+            'destination_lng' => $in['destination_lng'] ?? $existing['destination_lng'],
+            'weight_kg' => $in['weight_kg'] ?? $existing['declared_weight_kg'],
+            'volume_m3' => $in['volume_m3'] ?? $existing['volume_m3'],
+        ];
+        $replaceProducts = array_key_exists('product_ids', $in);
+        if ($replaceProducts) {
+            $payload['product_ids'] = $in['product_ids'];
+            $payload = $this->withProductTotals($payload, (int)$existing['client_id']);
+        } else {
+            $payload['_products'] = [];
+        }
+
+        $quote = $this->quote($payload, (int)$existing['client_id']);
+        Transaction::run($this->pdo, function () use ($orderId, $origin, $destination, $payload, $quote, $replaceProducts) {
+            $this->orders->updateUnpaidPending($orderId, [
+                'origin_address' => $origin,
+                'destination_address' => $destination,
+                'origin_lat' => (float)$payload['origin_lat'],
+                'origin_lng' => (float)$payload['origin_lng'],
+                'destination_lat' => (float)$payload['destination_lat'],
+                'destination_lng' => (float)$payload['destination_lng'],
+                'distance_km' => $quote['distance_km'],
+                'declared_weight_kg' => (float)$payload['weight_kg'],
+                'volume_m3' => (float)$payload['volume_m3'],
+                'total_price' => $quote['total_price'],
+            ]);
+            if ($replaceProducts) {
+                $this->orders->clearProducts($orderId);
+                foreach ($payload['_products'] as $p) {
+                    $this->products->attachToOrder($orderId, (int)$p['id']);
+                }
+            }
+        });
+
+        unset($quote['geometry']);
+        return ['order' => $this->enrich([self::publicView($this->orders->findById($orderId))])[0], 'pricing' => $quote];
+    }
+
+    /** Deletes an unpaid Pending order owned by the client (or by Admin). */
+    public function delete(array $actor, int $orderId): array {
+        $existing = $this->orders->findById($orderId) ?? throw LogisticsException::notFound('Order');
+        if ($actor['role'] !== 'admin' && (int)$existing['client_id'] !== (int)$actor['id']) {
+            throw LogisticsException::forbidden('You can only delete your own orders.');
+        }
+        if ($existing['status'] !== 'Pending' || !in_array($existing['payment_status'], ['Unpaid', 'Failed'], true)) {
+            throw LogisticsException::conflict('Only unpaid pending orders can be deleted.');
+        }
+        if (!$this->orders->deleteUnpaidPending($orderId)) {
+            throw LogisticsException::conflict('Order could not be deleted.');
+        }
+        return ['deleted' => $orderId];
+    }
+
     /** Replaces weight_kg / volume_m3 by the totals of the client's selected products (if any were sent). */
     private function withProductTotals(array $in, ?int $clientId): array {
         $in['_products'] = [];

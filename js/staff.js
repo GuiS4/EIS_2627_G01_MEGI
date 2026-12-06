@@ -1,56 +1,17 @@
-/* CourierFlow Staff Panel — Operational validation and monitoring of couriers, vehicles, and certificates. */
+/* CourierFlow Staff Panel — Operational validation and monitoring of couriers, vehicles, and certificates (PHP REST API + MySQL). */
 (() => {
     'use strict';
 
-    const currentUser = (() => {
-        try {
-            return JSON.parse(sessionStorage.getItem('cms_current_user') || 'null');
-        } catch {
-            return null;
-        }
-    })();
-    const demoRole = sessionStorage.getItem('courierflow.demo.role');
-
-    if (demoRole !== 'staff' && (!currentUser || currentUser.role !== 'staff')) {
-        window.location.replace('login.html');
-        return;
-    }
-
-    const staffReviewerLabel = currentUser && currentUser.name
-        ? `${currentUser.name} (${currentUser.email || 'Staff'})`
-        : 'Staff (staff@staff.demo)';
-
-    const KEY = 'courierflow.staff.demo.v1';
-    const NOTIF_KEY = 'cms_staff_notifications';
+    const api = window.CFApi;
     const $ = id => document.getElementById(id);
+    const esc = api.esc;
 
-    if (currentUser && currentUser.name) {
-        if ($('staffWorkspaceLabel')) $('staffWorkspaceLabel').textContent = `Staff · ${currentUser.name}`;
-        if ($('staffAvatar')) {
-            const initials = currentUser.name.trim().split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase();
-            $('staffAvatar').textContent = initials || 'ST';
-        }
-    }
+    let me = null;
+    let couriers = [];
+    let vehicles = [];
+    let recentNotifications = [];
+    let readAlertIds = new Set();
 
-    const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({
-        '&': '&amp;',
-        '<': '&lt;',
-        '>': '&gt;',
-        '"': '&quot;',
-        "'": '&#39;'
-    }[ch]));
-
-    const statuses = {
-        available: 'Available',
-        busy: 'On delivery',
-        offline: 'Unavailable',
-        unassigned: 'Unassigned',
-        accepted: 'Accepted',
-        picked_up: 'Picked up',
-        delivered: 'Delivered'
-    };
-
-    const badge = status => `<span class="badge badge-${status}">${statuses[status] || status}</span>`;
     const approvalBadge = status => {
         const cls = status === 'Approved' ? 'available' : status === 'Rejected' ? 'rejected' : 'busy';
         return `<span class="badge badge-${cls}">${esc(status || 'Pending')}</span>`;
@@ -80,25 +41,16 @@
         if (!value) return '—';
         const str = String(value).trim();
         const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(str);
-        if (isoMatch) {
-            return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
-        }
-        const dt = new Date(str);
-        if (!Number.isFinite(dt.getTime())) return str;
-        const pad = n => String(n).padStart(2, '0');
-        return `${pad(dt.getDate())}/${pad(dt.getMonth() + 1)}/${dt.getFullYear()}`;
+        if (isoMatch) return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+        return api.date(value);
     }
 
     function evaluateCertificateDate(dateStr) {
         if (!dateStr) return { state: 'expired', label: 'Missing / Expired' };
         const today = todayISO();
         const soon = addDaysISO(45);
-        if (dateStr < today) {
-            return { state: 'expired', label: 'Expired' };
-        }
-        if (dateStr <= soon) {
-            return { state: 'outdated', label: 'Outdated / Expiring soon' };
-        }
+        if (dateStr < today) return { state: 'expired', label: 'Expired' };
+        if (dateStr <= soon) return { state: 'outdated', label: 'Outdated / Expiring soon' };
         return { state: 'valid', label: 'Valid' };
     }
 
@@ -113,400 +65,108 @@
         return { ins, insp, overall };
     }
 
-    // =========================================================================
-    // SEED DATA (COURIERS, VEHICLES, PARCELS, NOTIFICATIONS)
-    // =========================================================================
-    const seed = () => ({
-        version: 1,
-        couriers: [{
-            id: 'CR-001',
-            name: 'Alex Silva',
-            username: 'alexsilva',
-            nif: '245891032',
-            phone: '+351 912 000 101',
-            email: 'alex.silva@example.com',
-            status: 'busy',
-            approval_status: 'Approved',
-            approved_by: 'Staff (staff@staff.demo)',
-            createdAt: '2026-10-05T09:30:00.000Z'
-        }, {
-            id: 'CR-002',
-            name: 'Maria Costa',
-            username: 'mariacosta',
-            nif: '258103947',
-            phone: '+351 913 000 102',
-            email: 'maria.costa@example.com',
-            status: 'busy',
-            approval_status: 'Approved',
-            approved_by: 'Staff (staff@staff.demo)',
-            createdAt: '2026-10-08T11:15:00.000Z'
-        }, {
-            id: 'CR-003',
-            name: 'Daniel Santos',
-            username: 'danielsantos',
-            nif: '269402815',
-            phone: '+351 914 000 103',
-            email: 'daniel.santos@example.com',
-            status: 'available',
-            approval_status: 'Approved',
-            approved_by: 'Staff (staff@staff.demo)',
-            createdAt: '2026-10-12T14:00:00.000Z'
-        }, {
-            id: 'CR-004',
-            name: 'Sofia Pereira',
-            username: 'sofiapereira',
-            nif: '274918263',
-            phone: '+351 915 000 104',
-            email: 'sofia.pereira@example.com',
-            status: 'available',
-            approval_status: 'Pending',
-            approved_by: null,
-            createdAt: '2026-11-10T16:20:00.000Z'
-        }, {
-            id: 'CR-005',
-            name: 'Tiago Mendes',
-            username: 'tiagomendes',
-            nif: '281736495',
-            phone: '+351 916 000 105',
-            email: 'tiago.mendes@example.com',
-            status: 'available',
-            approval_status: 'Pending',
-            approved_by: null,
-            createdAt: '2026-11-11T10:05:00.000Z'
-        }]
-    });
-
-    let canSave = true;
-    let toastTimer;
-
-    function warn(message) {
-        if (!$('storageWarning')) return;
-        $('storageWarning').textContent = message;
-        $('storageWarning').hidden = false;
-    }
-
-    function toast(message) {
-        if (!$('toast')) return;
-        $('toast').textContent = message;
-        $('toast').hidden = false;
-        clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => {
-            $('toast').hidden = true;
-        }, 4500);
-    }
-
-    function read() {
-        try {
-            const raw = localStorage.getItem(KEY);
-            if (!raw) return seed();
-            const data = JSON.parse(raw);
-            if (!data || !Array.isArray(data.couriers)) {
-                return seed();
-            }
-            // Ensure approval_status exists on all couriers
-            data.couriers.forEach(c => {
-                if (!c.approval_status) c.approval_status = 'Approved';
-                if (!c.username) c.username = c.name.toLowerCase().replace(/\s+/g, '');
-                if (!c.nif) c.nif = '245000111';
-            });
-            return data;
-        } catch {
-            canSave = false;
-            warn('Saved data could not be loaded. Showing demo data.');
-            return seed();
-        }
-    }
-
-    let state = read();
-
-    // Sync any newly registered couriers from cms_users into state.couriers
-    function syncRegisteredCouriersFromUsers() {
-        try {
-            const users = JSON.parse(localStorage.getItem('cms_users') || '[]');
-            let changed = false;
-            users.filter(u => u && u.role === 'courier').forEach(u => {
-                const exists = state.couriers.find(
-                    c => c.id === u.id || c.email.toLowerCase() === (u.email || '').toLowerCase()
-                );
-                if (!exists) {
-                    state.couriers.push({
-                        id: u.id || `CR-${crypto.randomUUID().slice(0, 6)}`,
-                        name: u.name || u.username || 'Courier',
-                        username: u.username || 'courier',
-                        nif: u.nif || '—',
-                        phone: u.phone || '+351 910 000 000',
-                        email: u.email,
-                        status: 'available',
-                        approval_status: u.approval_status || 'Pending',
-                        approved_by: u.approved_by || null,
-                        createdAt: u.createdAt || new Date().toISOString()
-                    });
-                    changed = true;
-                } else if (u.approval_status && exists.approval_status !== u.approval_status) {
-                    exists.approval_status = u.approval_status;
-                    changed = true;
-                }
-            });
-            if (changed && canSave) {
-                localStorage.setItem(KEY, JSON.stringify(state));
-            }
-        } catch { /* ignore */ }
-    }
-
-    function syncCourierStatusToUsers(courier) {
-        try {
-            const users = JSON.parse(localStorage.getItem('cms_users') || '[]');
-            let updated = false;
-            users.forEach(u => {
-                if (u.role === 'courier' && (u.id === courier.id || (u.email && u.email.toLowerCase() === courier.email.toLowerCase()))) {
-                    u.approval_status = courier.approval_status;
-                    u.approved_by = courier.approved_by;
-                    u.name = courier.name;
-                    u.phone = courier.phone;
-                    u.email = courier.email;
-                    u.nif = courier.nif;
-                    u.username = courier.username;
-                    updated = true;
-                }
-            });
-            if (updated) {
-                localStorage.setItem('cms_users', JSON.stringify(users));
-            }
-        } catch { /* ignore */ }
-    }
-
-    syncRegisteredCouriersFromUsers();
-
-    function save(message) {
-        if (canSave) {
-            try {
-                localStorage.setItem(KEY, JSON.stringify(state));
-            } catch {
-                canSave = false;
-                warn('Browser storage is unavailable. Changes will last only until this page is reloaded.');
-            }
-        }
-        render();
-        if (message) toast(message);
-    }
-
-    function getSubmittedVehicles() {
-        return getSharedVehicles();
-    }
-
-    function saveSubmittedVehicles(list) {
-        if (!saveSharedVehicles(list)) {
-            toast('Unable to save vehicle approval status.');
-        }
-    }
-
-    function getRouteAssignments() {
-        try {
-            const data = JSON.parse(localStorage.getItem('cms_route_assignments') || '{}');
-            return data && typeof data === 'object' ? data : {};
-        } catch {
-            return {};
-        }
-    }
-
-    function getCourierSubmitterName(vehicleOrId) {
-        if (vehicleOrId && typeof vehicleOrId === 'object') {
-            if (vehicleOrId.submitted_by_courier_name) return vehicleOrId.submitted_by_courier_name;
-            vehicleOrId = vehicleOrId.submitted_by_courier_id || vehicleOrId.courier_id;
-        }
-        const courierId = vehicleOrId;
-        if (!courierId || courierId === 'demo-courier') return 'Alex Silva';
-        const stateCourier = state.couriers.find(c => c.id === courierId);
-        if (stateCourier) return stateCourier.name;
-        try {
-            const users = JSON.parse(localStorage.getItem('cms_users') || '[]');
-            const found = users.find(u => u.id === courierId);
-            if (found && found.name) return found.name;
-        } catch { /* ignore */ }
-        return courierId;
-    }
-
-    // =========================================================================
-    // NOTIFICATIONS & CERTIFICATE ALERTS ENGINE
-    // =========================================================================
-    function getStoredNotifications() {
-        try {
-            const raw = localStorage.getItem(NOTIF_KEY);
-            if (!raw) {
-                const initial = [
-                    {
-                        id: 'NOTIF-SEED-1',
-                        type: 'updated',
-                        title: 'Vehicle certificates uploaded for review',
-                        message: 'Daniel Santos submitted insurance (berlingo_insurance.pdf) and inspection (berlingo_inspection.pdf) certificates for Citroën Berlingo (AC-56-CF).',
-                        vehicleId: 'V-005',
-                        createdAt: '2026-10-25T15:00:00.000Z',
-                        read: false
-                    }
-                ];
-                localStorage.setItem(NOTIF_KEY, JSON.stringify(initial));
-                return initial;
-            }
-            const parsed = JSON.parse(raw);
-            return Array.isArray(parsed) ? parsed : [];
-        } catch {
-            return [];
-        }
-    }
-
-    function saveStoredNotifications(list) {
-        try {
-            localStorage.setItem(NOTIF_KEY, JSON.stringify(list));
-        } catch { /* ignore */ }
-    }
-
-    function pushStaffNotification({ type, title, message, vehicleId }) {
-        const list = getStoredNotifications();
-        list.unshift({
-            id: `NOTIF-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            type: type || 'updated',
-            title,
-            message,
-            vehicleId: vehicleId || null,
-            createdAt: new Date().toISOString(),
-            read: false
-        });
-        saveStoredNotifications(list);
-    }
-
-    // Build combined list of live certificate compliance alerts + event notifications
     function buildAllAlertsAndNotifications() {
-        const vehicles = getSubmittedVehicles();
-        const storedNotifs = getStoredNotifications();
-        const readAlertIds = (() => {
-            try {
-                return new Set(JSON.parse(localStorage.getItem('cms_staff_read_alerts') || '[]'));
-            } catch {
-                return new Set();
-            }
-        })();
-
-        const dynamicAlerts = [];
+        const liveAlerts = [];
         vehicles.forEach(v => {
             const cert = evaluateVehicleCertificates(v);
-            const submitter = getCourierSubmitterName(v);
-            if (cert.ins.state === 'expired') {
-                const alertId = `ALERT-INS-EXP-${v.id}-${v.insurance_expiry_date}`;
-                dynamicAlerts.push({
+            if (cert.overall === 'expired') {
+                const parts = [];
+                if (cert.ins.state === 'expired') parts.push(`Insurance expired on ${formatDateDDMMYYYY(v.insurance_expiry_date)}`);
+                if (cert.insp.state === 'expired') parts.push(`Inspection expired on ${formatDateDDMMYYYY(v.inspection_expiry_date)}`);
+                const alertId = `alert-exp-${v.id}`;
+                liveAlerts.push({
                     id: alertId,
-                    isDynamicAlert: true,
                     type: 'expired',
-                    title: `Expired Insurance Certificate · ${v.model} (${v.license_plate})`,
-                    message: `Insurance document (${v.insurance_expiry_doc}) submitted by ${submitter} expired on ${formatDateDDMMYYYY(v.insurance_expiry_date)}. Vehicle cannot operate until renewed.`,
+                    title: `Expired Certificate · ${v.model} (${v.license_plate})`,
+                    message: `${parts.join(' · ')}. Vehicle cannot be approved or dispatched until updated.`,
                     vehicleId: v.id,
-                    createdAt: v.doc_updated_at || v.created_at || new Date().toISOString(),
+                    createdAt: v.created_at,
                     read: readAlertIds.has(alertId)
                 });
-            } else if (cert.ins.state === 'outdated') {
-                const alertId = `ALERT-INS-OUT-${v.id}-${v.insurance_expiry_date}`;
-                dynamicAlerts.push({
+            } else if (cert.overall === 'outdated') {
+                const parts = [];
+                if (cert.ins.state === 'outdated') parts.push(`Insurance expires ${formatDateDDMMYYYY(v.insurance_expiry_date)}`);
+                if (cert.insp.state === 'outdated') parts.push(`Inspection expires ${formatDateDDMMYYYY(v.inspection_expiry_date)}`);
+                const alertId = `alert-soon-${v.id}`;
+                liveAlerts.push({
                     id: alertId,
-                    isDynamicAlert: true,
                     type: 'outdated',
-                    title: `Outdated / Expiring Insurance Certificate · ${v.model} (${v.license_plate})`,
-                    message: `Insurance document (${v.insurance_expiry_doc}) submitted by ${submitter} expires soon on ${formatDateDDMMYYYY(v.insurance_expiry_date)}. Request renewal from courier.`,
+                    title: `Expiring Soon · ${v.model} (${v.license_plate})`,
+                    message: `${parts.join(' · ')}. Schedule renewal before expiry.`,
                     vehicleId: v.id,
-                    createdAt: v.doc_updated_at || v.created_at || new Date().toISOString(),
-                    read: readAlertIds.has(alertId)
-                });
-            }
-
-            if (cert.insp.state === 'expired') {
-                const alertId = `ALERT-INSP-EXP-${v.id}-${v.inspection_expiry_date}`;
-                dynamicAlerts.push({
-                    id: alertId,
-                    isDynamicAlert: true,
-                    type: 'expired',
-                    title: `Expired Inspection Certificate · ${v.model} (${v.license_plate})`,
-                    message: `Vehicle inspection certificate (${v.inspection_expiry_doc}) submitted by ${submitter} expired on ${formatDateDDMMYYYY(v.inspection_expiry_date)}. Vehicle requires re-inspection.`,
-                    vehicleId: v.id,
-                    createdAt: v.doc_updated_at || v.created_at || new Date().toISOString(),
-                    read: readAlertIds.has(alertId)
-                });
-            } else if (cert.insp.state === 'outdated') {
-                const alertId = `ALERT-INSP-OUT-${v.id}-${v.inspection_expiry_date}`;
-                dynamicAlerts.push({
-                    id: alertId,
-                    isDynamicAlert: true,
-                    type: 'outdated',
-                    title: `Outdated / Expiring Inspection Certificate · ${v.model} (${v.license_plate})`,
-                    message: `Vehicle inspection certificate (${v.inspection_expiry_doc}) submitted by ${submitter} expires soon on ${formatDateDDMMYYYY(v.inspection_expiry_date)}.`,
-                    vehicleId: v.id,
-                    createdAt: v.doc_updated_at || v.created_at || new Date().toISOString(),
+                    createdAt: v.created_at,
                     read: readAlertIds.has(alertId)
                 });
             }
         });
-
-        return [...dynamicAlerts, ...storedNotifs];
+        return [...liveAlerts, ...recentNotifications];
     }
 
-    function markNotificationRead(id) {
-        if (id.startsWith('ALERT-')) {
-            try {
-                const set = new Set(JSON.parse(localStorage.getItem('cms_staff_read_alerts') || '[]'));
-                set.add(id);
-                localStorage.setItem('cms_staff_read_alerts', JSON.stringify([...set]));
-            } catch { /* ignore */ }
-        } else {
-            const list = getStoredNotifications();
-            const target = list.find(n => n.id === id);
-            if (target) {
-                target.read = true;
-                saveStoredNotifications(list);
-            }
-        }
-        render();
+    let toastTimer = null;
+    function toast(message) {
+        const el = $('toast');
+        if (!el) return;
+        el.textContent = message;
+        el.hidden = false;
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { el.hidden = true; }, 4500);
     }
 
-    function markAllNotificationsRead() {
-        const all = buildAllAlertsAndNotifications();
-        try {
-            const set = new Set(JSON.parse(localStorage.getItem('cms_staff_read_alerts') || '[]'));
-            all.filter(a => a.isDynamicAlert).forEach(a => set.add(a.id));
-            localStorage.setItem('cms_staff_read_alerts', JSON.stringify([...set]));
-        } catch { /* ignore */ }
+    function warnBanner(message) {
+        const el = $('storageWarning');
+        if (!el) return;
+        el.textContent = message || '';
+        el.hidden = !message;
+    }
 
-        const list = getStoredNotifications();
-        list.forEach(n => { n.read = true; });
-        saveStoredNotifications(list);
+    function confirmAction(text) {
+        const dialog = $('confirmDialog');
+        if (!dialog) return Promise.resolve(window.confirm(text));
+        $('confirmText').textContent = text;
+        dialog.showModal();
+        return new Promise(resolve => {
+            dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true });
+        });
+    }
+
+    // =========================================================================
+    // API DATA LOADING
+    // =========================================================================
+    async function loadAll() {
+        const [courierRows, vehicleRows] = await Promise.all([
+            api.get('/users?role=courier'),
+            api.get('/vehicles')
+        ]);
+        couriers = Array.isArray(courierRows) ? courierRows : [];
+        vehicles = Array.isArray(vehicleRows) ? vehicleRows : [];
         render();
-        toast('All alerts and notifications marked as read.');
     }
 
     // =========================================================================
     // RENDER FUNCTIONS
     // =========================================================================
     function renderStats() {
-        const allVehicles = getSubmittedVehicles();
-        const pendingCouriers = state.couriers.filter(c => c.approval_status === 'Pending').length;
-        const approvedCouriers = state.couriers.filter(c => c.approval_status === 'Approved').length;
-
-        const pendingVehicles = allVehicles.filter(v => v.approval_status === 'Pending').length;
-        const approvedVehicles = allVehicles.filter(v => v.approval_status === 'Approved').length;
-
-        const flaggedVehicles = allVehicles.filter(v => evaluateVehicleCertificates(v).overall !== 'valid').length;
+        const pendingCouriers = couriers.filter(c => c.approval_status === 'Pending').length;
+        const approvedCouriers = couriers.filter(c => c.approval_status === 'Approved').length;
+        const pendingVehicles = vehicles.filter(v => v.approval_status === 'Pending').length;
+        const approvedVehicles = vehicles.filter(v => v.approval_status === 'Approved').length;
+        const flaggedVehicles = vehicles.filter(v => evaluateVehicleCertificates(v).overall !== 'valid').length;
         const allNotifs = buildAllAlertsAndNotifications();
         const unreadCount = allNotifs.filter(n => !n.read).length;
 
         const data = [
-            ['Courier approvals', pendingCouriers, `${approvedCouriers} approved · ${state.couriers.length} total couriers`],
+            ['Courier approvals', pendingCouriers, `${approvedCouriers} approved · ${couriers.length} total couriers`],
             ['Vehicle approvals', pendingVehicles, `${approvedVehicles} approved in shared pool`],
             ['Certificate alerts', flaggedVehicles, `${unreadCount} unread compliance notifications`],
-            ['Approved fleet pool', approvedVehicles, `${allVehicles.length} total submitted vehicles`]
+            ['Approved fleet pool', approvedVehicles, `${vehicles.length} total submitted vehicles`]
         ];
 
         $('stats').innerHTML = data.map(([title, value, note]) =>
             `<div class="dashboard-card"><h3>${title}</h3><strong>${value}</strong><p>${note}</p></div>`
         ).join('');
 
-        if ($('navCount')) $('navCount').textContent = pendingCouriers || state.couriers.length;
-        if ($('navVehicleCount')) $('navVehicleCount').textContent = pendingVehicles || allVehicles.length;
+        if ($('navCount')) $('navCount').textContent = pendingCouriers || couriers.length;
+        if ($('navVehicleCount')) $('navVehicleCount').textContent = pendingVehicles || vehicles.length;
         if ($('navNotifCount')) $('navNotifCount').textContent = unreadCount;
         if ($('headerNotifBadge')) $('headerNotifBadge').textContent = unreadCount;
     }
@@ -524,7 +184,7 @@
         });
 
         if (!filtered.length) {
-            container.innerHTML = `<p class="empty-state">No certificate alerts or notifications match this filter.</p>`;
+            container.innerHTML = '<p class="empty-state">No certificate alerts or notifications match this filter.</p>';
             return;
         }
 
@@ -561,48 +221,44 @@
     function renderCouriers() {
         const query = ($('courierSearch')?.value || '').trim().toLocaleLowerCase('en');
         const approvalFilter = $('courierApprovalFilter') ? $('courierApprovalFilter').value : 'all';
-        const statusFilter = $('courierFilter') ? $('courierFilter').value : 'all';
-        const allVehicles = getSubmittedVehicles();
 
-        const found = state.couriers.filter(c => {
-            const matchesApproval = approvalFilter === 'all' || (c.approval_status || 'Approved') === approvalFilter;
-            const matchesStatus = statusFilter === 'all' || c.status === statusFilter;
+        const found = couriers.filter(c => {
+            const matchesApproval = approvalFilter === 'all' || (c.approval_status || 'Pending') === approvalFilter;
             const matchesQuery = [c.name, c.username, c.nif, c.phone, c.email, c.id]
                 .join(' ')
                 .toLocaleLowerCase('en')
                 .includes(query);
-            return matchesApproval && matchesStatus && matchesQuery;
+            return matchesApproval && matchesQuery;
         });
 
         $('courierList').innerHTML = found.map(c => {
-            const submittedByCourier = allVehicles.filter(v => (v.submitted_by_courier_id || v.courier_id) === c.id);
-            const initials = c.name.trim().split(/\s+/).map(w => Array.from(w)[0]).slice(0, 2).join('');
-            const appStatus = c.approval_status || 'Approved';
+            const submittedByCourier = vehicles.filter(v => Number(v.courier_id) === Number(c.id));
+            const initials = api.initials(c.name) || 'CR';
+            const appStatus = c.approval_status || 'Pending';
 
             return `<article class="courier-card" id="courier-${esc(c.id)}">
                 <div class="courier-heading">
                     <span class="courier-avatar" aria-hidden="true">${esc(initials)}</span>
                     <div>
                         <h3>${esc(c.name)}</h3>
-                        <p class="small">${esc(c.id)} · @${esc(c.username || 'courier')}</p>
+                        <p class="small">#${esc(c.id)} · @${esc(c.username || 'courier')}</p>
                     </div>
                     <div class="badge-stack">
                         ${approvalBadge(appStatus)}
-                        ${badge(c.status)}
                     </div>
                 </div>
 
                 <div class="submission-details">
                     <div><span>Email</span><strong>${esc(c.email)}</strong></div>
-                    <div><span>Phone</span><strong>${esc(c.phone)}</strong></div>
+                    <div><span>Phone</span><strong>${esc(c.phone || '—')}</strong></div>
                     <div><span>NIF (Tax ID)</span><strong>${esc(c.nif || '—')}</strong></div>
-                    <div><span>Submitted</span><strong>${esc(formatDateDDMMYYYY(c.createdAt || '2026-10-10'))}</strong></div>
+                    <div><span>Submitted</span><strong>${esc(formatDateDDMMYYYY(c.created_at))}</strong></div>
                 </div>
 
                 <p class="card-label">Submitted vehicles · ${submittedByCourier.length}</p>
                 <div class="parcel-chips">${submittedByCourier.length ? submittedByCourier.map(v => `<span class="parcel-chip">${esc(v.model)} (${esc(v.license_plate)}) · ${esc(v.approval_status)}</span>`).join('') : '<p class="small">No vehicles submitted</p>'}</div>
 
-                ${c.approved_by ? `<p class="small" style="margin-bottom: 6px;">Reviewed by: <strong>${esc(c.approved_by)}</strong></p>` : ''}
+                ${c.approved_by_name ? `<p class="small" style="margin-bottom: 6px;">Reviewed by: <strong>${esc(c.approved_by_name)}</strong></p>` : ''}
 
                 <div class="approval-actions">
                     <button class="btn btn-approve" data-action="approve-courier" data-id="${esc(c.id)}" ${appStatus === 'Approved' ? 'disabled' : ''}>
@@ -629,15 +285,11 @@
         const filter = $('approvalFilter') ? $('approvalFilter').value : 'all';
         const certFilter = $('certificateFilter') ? $('certificateFilter').value : 'all';
 
-        const allSubmitted = getSubmittedVehicles();
-        const routeAssignments = getRouteAssignments();
-
-        const filtered = allSubmitted.filter(v => {
+        const filtered = vehicles.filter(v => {
             const cert = evaluateVehicleCertificates(v);
-            const submitter = getCourierSubmitterName(v);
             const matchesApproval = filter === 'all' || v.approval_status === filter;
             const matchesCert = certFilter === 'all' || cert.overall === certFilter;
-            const matchesQuery = [v.model, v.license_plate, v.type_name, submitter]
+            const matchesQuery = [v.model, v.license_plate, v.vehicle_type, v.submitted_by_courier_name]
                 .join(' ')
                 .toLocaleLowerCase('en')
                 .includes(query);
@@ -645,22 +297,19 @@
         });
 
         if (!filtered.length) {
-            container.innerHTML = `<p class="empty-state">${allSubmitted.length ? 'No vehicles match the selected filters.' : 'No vehicles have been submitted by couriers yet.'}</p>`;
+            container.innerHTML = `<p class="empty-state">${vehicles.length ? 'No vehicles match the selected filters.' : 'No vehicles have been submitted by couriers yet.'}</p>`;
             return;
         }
 
         container.innerHTML = filtered.map(v => {
-            const statusClass = v.approval_status === 'Approved' ? 'available' :
-                v.approval_status === 'Rejected' ? 'rejected' : 'busy';
-            const submitter = getCourierSubmitterName(v);
-            const activeRoutesForVehicle = Object.values(routeAssignments).filter(r => r && r.vehicle_id === v.id);
+            const statusClass = v.approval_status === 'Approved' ? 'available' : v.approval_status === 'Rejected' ? 'rejected' : 'busy';
             const cert = evaluateVehicleCertificates(v);
 
             const certBanner = cert.overall === 'expired'
                 ? `<div class="cert-alert-banner cert-alert-expired">⚠ <strong>Certificate Expired:</strong> ${cert.ins.state === 'expired' ? 'Insurance' : ''}${cert.ins.state === 'expired' && cert.insp.state === 'expired' ? ' &amp; ' : ''}${cert.insp.state === 'expired' ? 'Inspection' : ''} expired. Update required before approval/dispatch.</div>`
                 : cert.overall === 'outdated'
                     ? `<div class="cert-alert-banner cert-alert-outdated">⏳ <strong>Expiring Soon:</strong> ${cert.ins.state === 'outdated' ? 'Insurance' : ''}${cert.ins.state === 'outdated' && cert.insp.state === 'outdated' ? ' &amp; ' : ''}${cert.insp.state === 'outdated' ? 'Inspection' : ''} certificate is nearing expiration.</div>`
-                    : `<div class="cert-alert-banner cert-alert-valid">✓ Insurance &amp; inspection certificates are valid.</div>`;
+                    : '<div class="cert-alert-banner cert-alert-valid">✓ Insurance &amp; inspection certificates are valid.</div>';
 
             return `<article class="vehicle-card ${cert.overall !== 'valid' ? 'vehicle-card-flagged' : ''}" id="vehicle-${esc(v.id)}">
                 <div class="vehicle-card-badges">
@@ -673,11 +322,11 @@
                 </div>
                 <h3>${esc(v.model)}</h3>
                 <span class="plate">${esc(v.license_plate)}</span>
-                <p>${esc(v.type_name)} · Submitted by <strong>${esc(submitter)}</strong></p>
+                <p>${esc(v.vehicle_type)} · Submitted by <strong>${esc(v.submitted_by_courier_name || 'Courier')}</strong></p>
 
                 <div class="submission-details">
                     <div><span>Max Weight</span><strong>${esc(v.max_weight_kg)} kg</strong></div>
-                    <div><span>Max Volume</span><strong>${esc(v.max_vol_m3)} m³</strong></div>
+                    <div><span>Max Volume</span><strong>${esc(v.max_volume_m3)} m³</strong></div>
                     <div class="cert-cell-${cert.ins.state}">
                         <span>Insurance Exp.</span>
                         <strong>${esc(formatDateDDMMYYYY(v.insurance_expiry_date))} ${cert.ins.state === 'expired' ? '⚠' : cert.ins.state === 'outdated' ? '⏳' : ''}</strong>
@@ -686,44 +335,32 @@
                         <span>Inspection Exp.</span>
                         <strong>${esc(formatDateDDMMYYYY(v.inspection_expiry_date))} ${cert.insp.state === 'expired' ? '⚠' : cert.insp.state === 'outdated' ? '⏳' : ''}</strong>
                     </div>
-                    <div><span>Insurance Doc</span><strong>${esc(v.insurance_expiry_doc)}</strong></div>
-                    <div><span>Inspection Doc</span><strong>${esc(v.inspection_expiry_doc)}</strong></div>
+                    <div><span>Insurance Doc</span><strong>${esc(v.insurance_document_name)}</strong></div>
+                    <div><span>Inspection Doc</span><strong>${esc(v.inspection_document_name)}</strong></div>
                 </div>
 
                 ${certBanner}
 
-                <p class="small" style="margin-top: 8px;">
-                    ${v.approval_status === 'Approved'
-                        ? (activeRoutesForVehicle.length
-                            ? `Shared pool · Used on ${activeRoutesForVehicle.map(r => `${esc(r.order_id)} (${esc(r.used_by_courier_name || 'Courier')})`).join(', ')}`
-                            : 'Shared pool · Available to all couriers for compatible orders')
-                        : v.approval_status === 'Pending'
-                            ? 'Pending staff validation before couriers can select it'
-                            : 'Rejected · Not selectable by couriers'}
-                </p>
-                ${v.approved_by ? `<p class="small">Reviewed by: <strong>${esc(v.approved_by)}</strong></p>` : ''}
-                ${v.doc_updated_at ? `<p class="small">Docs last updated: ${esc(formatDateDDMMYYYY(v.doc_updated_at))}</p>` : ''}
+                ${v.approved_by_name ? `<p class="small" style="margin-top: 8px;">Reviewed by: <strong>${esc(v.approved_by_name)}</strong></p>` : ''}
 
                 <div class="approval-actions">
                     <button class="btn btn-approve" data-action="approve-vehicle" data-id="${esc(v.id)}" ${v.approval_status === 'Approved' ? 'disabled' : ''}>
-                        Approve
+                        Approve vehicle
                     </button>
                     <button class="btn btn-reject" data-action="reject-vehicle" data-id="${esc(v.id)}" ${v.approval_status === 'Rejected' ? 'disabled' : ''}>
                         Reject
                     </button>
                 </div>
 
-                <div class="card-actions" style="margin-top: 12px; padding-top: 12px;">
-                    <button type="button" class="text-button" data-action="update-vehicle-docs" data-id="${esc(v.id)}">
-                        Update / renew certificates
-                    </button>
+                <div class="card-actions">
+                    <button class="text-button" data-action="update-vehicle-docs" data-id="${esc(v.id)}">Update certificates</button>
+                    <button class="text-button danger" data-action="delete-vehicle" data-id="${esc(v.id)}">Delete</button>
                 </div>
             </article>`;
         }).join('');
     }
 
     function render() {
-        syncRegisteredCouriersFromUsers();
         renderStats();
         renderNotifications();
         renderCouriers();
@@ -731,238 +368,208 @@
     }
 
     // =========================================================================
-    // APPROVALS & UPDATES
+    // DIALOGS & ACTIONS
     // =========================================================================
-    function updateCourierApproval(id, newStatus) {
-        const courier = state.couriers.find(c => String(c.id) === String(id));
-        if (!courier) return;
-        courier.approval_status = newStatus;
-        courier.approved_by = staffReviewerLabel;
-        if (newStatus === 'Rejected') {
-            courier.status = 'offline';
-        }
-        syncCourierStatusToUsers(courier);
-        save(`Courier ${courier.name} ${newStatus.toLowerCase()}.`);
-    }
-
-    function updateVehicleApproval(id, newStatus) {
-        const list = getSubmittedVehicles();
-        const vehicle = list.find(v => String(v.id) === String(id));
-        if (!vehicle) return;
-
-        if (newStatus === 'Approved') {
-            const cert = evaluateVehicleCertificates(vehicle);
-            if (cert.overall === 'expired') {
-                toast(`Cannot approve ${vehicle.model} (${vehicle.license_plate}): insurance or inspection certificate is expired. Update certificates first.`);
-                return;
-            }
-        }
-
-        vehicle.approval_status = newStatus;
-        vehicle.approved_by = staffReviewerLabel;
-
-        saveSubmittedVehicles(list);
-        render();
-        toast(`Vehicle ${vehicle.license_plate} (${vehicle.model}) ${newStatus.toLowerCase()}.`);
-    }
-
-    function openVehicleDocUpdate(vehicleId) {
-        const list = getSubmittedVehicles();
-        const vehicle = list.find(v => String(v.id) === String(vehicleId));
-        if (!vehicle) return;
-
-        const form = $('docUpdateForm');
-        form.reset();
-        $('docUpdateError').textContent = '';
-        $('docUpdateDescription').textContent = `${vehicle.model} · ${vehicle.license_plate} (Submitted by ${getCourierSubmitterName(vehicle)})`;
-        form.elements.namedItem('vehicleId').value = vehicle.id;
-        form.elements.namedItem('insurance_expiry_date').value = vehicle.insurance_expiry_date || '';
-        form.elements.namedItem('insurance_expiry_doc').value = vehicle.insurance_expiry_doc || '';
-        form.elements.namedItem('inspection_expiry_date').value = vehicle.inspection_expiry_date || '';
-        form.elements.namedItem('inspection_expiry_doc').value = vehicle.inspection_expiry_doc || '';
-        $('docUpdateDialog').showModal();
-    }
-
-    $('docUpdateForm')?.addEventListener('submit', event => {
-        event.preventDefault();
-        const data = Object.fromEntries(new FormData(event.currentTarget));
-        const list = getSubmittedVehicles();
-        const vehicle = list.find(v => String(v.id) === String(data.vehicleId));
-        if (!vehicle) return;
-
-        vehicle.insurance_expiry_date = data.insurance_expiry_date.trim();
-        vehicle.insurance_expiry_doc = data.insurance_expiry_doc.trim();
-        vehicle.inspection_expiry_date = data.inspection_expiry_date.trim();
-        vehicle.inspection_expiry_doc = data.inspection_expiry_doc.trim();
-        vehicle.doc_updated_at = new Date().toISOString();
-
-        saveSubmittedVehicles(list);
-
-        const cert = evaluateVehicleCertificates(vehicle);
-        pushStaffNotification({
-            type: cert.overall === 'expired' ? 'expired' : cert.overall === 'outdated' ? 'outdated' : 'updated',
-            title: `Certificates Updated · ${vehicle.model} (${vehicle.license_plate})`,
-            message: `Documents updated for ${vehicle.model} (${vehicle.license_plate}): Insurance (${vehicle.insurance_expiry_doc}, exp. ${formatDateDDMMYYYY(vehicle.insurance_expiry_date)}) and Inspection (${vehicle.inspection_expiry_doc}, exp. ${formatDateDDMMYYYY(vehicle.inspection_expiry_date)}).`,
-            vehicleId: vehicle.id
-        });
-
-        $('docUpdateDialog').close();
-        render();
-        toast(`Certificates updated for ${vehicle.model} (${vehicle.license_plate}). Notification logged.`);
-    });
-
-    // =========================================================================
-    // COURIER EDITOR & PARCEL ASSIGNMENT
-    // =========================================================================
-    function editCourier(id) {
+    function openCourierDialog(id) {
         const form = $('courierForm');
         form.reset();
         $('formError').textContent = '';
-        const courier = state.couriers.find(c => c.id === id);
+        const courier = id ? couriers.find(c => Number(c.id) === Number(id)) : null;
         $('courierTitle').textContent = courier ? 'Edit courier' : 'Add courier';
-        for (const key of ['id', 'name', 'username', 'nif', 'phone', 'email', 'approval_status', 'status']) {
+        for (const key of ['id', 'name', 'username', 'nif', 'phone', 'email', 'approval_status']) {
             const field = form.elements.namedItem(key);
             if (!field) continue;
-            field.value = courier?.[key] || (key === 'status' ? 'available' : key === 'approval_status' ? 'Pending' : '');
+            field.value = courier ? (courier[key] ?? '') : (key === 'approval_status' ? 'Pending' : '');
         }
         $('courierDialog').showModal();
     }
 
-    $('courierForm')?.addEventListener('submit', event => {
+    function openVehicleDocUpdate(vehicleId) {
+        const vehicle = vehicles.find(v => Number(v.id) === Number(vehicleId));
+        if (!vehicle) return;
+        const form = $('docUpdateForm');
+        form.reset();
+        $('docUpdateError').textContent = '';
+        $('docUpdateDescription').textContent = `${vehicle.model} · ${vehicle.license_plate} (Submitted by ${vehicle.submitted_by_courier_name || 'Courier'})`;
+        form.elements.namedItem('vehicleId').value = vehicle.id;
+        form.elements.namedItem('insurance_expiry_date').value = vehicle.insurance_expiry_date || '';
+        form.elements.namedItem('insurance_expiry_doc').value = vehicle.insurance_document_name || '';
+        form.elements.namedItem('inspection_expiry_date').value = vehicle.inspection_expiry_date || '';
+        form.elements.namedItem('inspection_expiry_doc').value = vehicle.inspection_document_name || '';
+        $('docUpdateDialog').showModal();
+    }
+
+    $('courierForm')?.addEventListener('submit', async event => {
         event.preventDefault();
+        $('formError').textContent = '';
         const data = Object.fromEntries(new FormData(event.currentTarget));
-        for (const key of ['name', 'username', 'nif', 'phone', 'email']) {
-            data[key] = (data[key] || '').trim();
-        }
-        const existing = state.couriers.find(c => c.id === data.id);
-        const error = message => {
-            $('formError').textContent = message;
+        const id = Number(data.id);
+        const payload = {
+            name: (data.name || '').trim(),
+            username: (data.username || '').trim(),
+            email: (data.email || '').trim(),
+            phone: (data.phone || '').trim(),
+            nif: (data.nif || '').trim(),
+            role: 'courier',
+            approval_status: data.approval_status || 'Pending'
         };
-        if (!data.name || !/^[+0-9() .-]{5,30}$/.test(data.phone) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email)) {
-            return error('Enter a full name, a valid phone number and a valid email address.');
-        }
-        if (state.couriers.some(c => c.id !== data.id && c.email.toLowerCase() === data.email.toLowerCase())) {
-            return error('This email address is already assigned to another courier.');
-        }
-        if (existing) {
-            Object.assign(existing, data);
-            syncCourierStatusToUsers(existing);
-        } else {
-            const created = {
-                ...data,
-                id: `CR-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
-                createdAt: new Date().toISOString()
-            };
-            state.couriers.push(created);
-            syncCourierStatusToUsers(created);
-        }
-        $('courierDialog').close();
-        save(existing ? 'Courier details updated.' : 'New courier added.');
-    });
 
-    function confirmAction(title, text) {
-        $('confirmTitle').textContent = title;
-        $('confirmText').textContent = text;
-        const dialog = $('confirmDialog');
-        dialog.returnValue = 'cancel';
-        dialog.showModal();
-        return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true }));
-    }
-
-    async function deleteCourier(id) {
-        const courier = state.couriers.find(c => c.id === id);
-        if (!courier) return;
-        if (!await confirmAction('Delete courier?', `${courier.name} will be deleted from the courier directory.`)) return;
-        state.couriers = state.couriers.filter(c => c.id !== id);
-        save('Courier deleted.');
-    }
-
-    // =========================================================================
-    // EVENT LISTENERS
-    // =========================================================================
-    document.addEventListener('click', event => {
-        const close = event.target.closest('[data-close]');
-        if (close) $(close.dataset.close)?.close();
-
-        const button = event.target.closest('[data-action]');
-        if (!button) return;
-        const { action, id } = button.dataset;
-
-        if (action === 'edit') editCourier(id);
-        else if (action === 'delete') deleteCourier(id);
-        else if (action === 'approve-courier') updateCourierApproval(id, 'Approved');
-        else if (action === 'reject-courier') updateCourierApproval(id, 'Rejected');
-        else if (action === 'approve-vehicle') updateVehicleApproval(id, 'Approved');
-        else if (action === 'reject-vehicle') updateVehicleApproval(id, 'Rejected');
-        else if (action === 'update-vehicle-docs') openVehicleDocUpdate(id);
-        else if (action === 'mark-notif-read') markNotificationRead(id);
-        else if (action === 'inspect-vehicle') {
-            if ($('approvalFilter')) $('approvalFilter').value = 'all';
-            if ($('certificateFilter')) $('certificateFilter').value = 'all';
-            renderVehicles();
-            requestAnimationFrame(() => document.getElementById(`vehicle-${id}`)?.scrollIntoView({ behavior: 'smooth' }));
-        }
-    });
-
-    $('addCourier')?.addEventListener('click', () => editCourier());
-    $('markAllReadBtn')?.addEventListener('click', markAllNotificationsRead);
-    $('notifFilter')?.addEventListener('change', renderNotifications);
-    $('courierSearch')?.addEventListener('input', renderCouriers);
-    $('courierApprovalFilter')?.addEventListener('change', renderCouriers);
-    $('courierFilter')?.addEventListener('change', renderCouriers);
-    $('vehicleSearch')?.addEventListener('input', renderVehicles);
-    $('approvalFilter')?.addEventListener('change', renderVehicles);
-    $('certificateFilter')?.addEventListener('change', renderVehicles);
-
-    $('resetDemo')?.addEventListener('click', async () => {
-        if (!await confirmAction('Reset Staff demo data?',
-                'Couriers, vehicle submissions and certificate alerts will return to their initial values.'
-            )) return;
-        state = seed();
         try {
-            saveSharedVehicles(defaultSeedVehicles());
-            localStorage.setItem('cms_vehicles_seeded_v4', '1');
-            localStorage.removeItem(NOTIF_KEY);
-            localStorage.removeItem('cms_staff_read_alerts');
-        } catch { /* ignore */ }
-        canSave = true;
-        if ($('storageWarning')) $('storageWarning').hidden = true;
-        if ($('courierSearch')) $('courierSearch').value = '';
-        if ($('courierApprovalFilter')) $('courierApprovalFilter').value = 'all';
-        if ($('courierFilter')) $('courierFilter').value = 'all';
-        if ($('vehicleSearch')) $('vehicleSearch').value = '';
-        if ($('approvalFilter')) $('approvalFilter').value = 'all';
-        if ($('certificateFilter')) $('certificateFilter').value = 'all';
-        if ($('notifFilter')) $('notifFilter').value = 'all';
-        save('Staff demo data restored.');
+            if (id) {
+                await api.put(`/users/${id}`, payload);
+                toast(`Courier ${payload.name} updated.`);
+            } else {
+                const created = await api.post('/users', payload);
+                const extra = created.temporary_password ? ` Temporary password: ${created.temporary_password}` : '';
+                toast(`Courier ${created.name} created.${extra}`);
+            }
+            $('courierDialog').close();
+            await loadAll();
+        } catch (err) {
+            $('formError').textContent = err.message || 'Unable to save courier.';
+        }
     });
 
-    function nav() {
-        const section = location.hash.slice(1) || 'overview';
-        document.querySelectorAll('[data-nav]').forEach(link => {
-            const active = link.dataset.nav === section ||
-                (section.startsWith('vehicle-') && link.dataset.nav === 'fleet');
-            link.classList.toggle('active', active);
-            if (active) link.setAttribute('aria-current', 'location');
-            else link.removeAttribute('aria-current');
+    $('docUpdateForm')?.addEventListener('submit', async event => {
+        event.preventDefault();
+        $('docUpdateError').textContent = '';
+        const data = Object.fromEntries(new FormData(event.currentTarget));
+        const id = Number(data.vehicleId);
+        try {
+            const updated = await api.put(`/vehicles/${id}`, {
+                insurance_expiry_date: (data.insurance_expiry_date || '').trim(),
+                insurance_document_name: (data.insurance_expiry_doc || '').trim(),
+                inspection_expiry_date: (data.inspection_expiry_date || '').trim(),
+                inspection_document_name: (data.inspection_expiry_doc || '').trim()
+            });
+            recentNotifications.unshift({
+                id: `upd-${Date.now()}`,
+                type: 'updated',
+                title: `Certificates Updated · ${updated.model} (${updated.license_plate})`,
+                message: `Insurance exp. ${formatDateDDMMYYYY(updated.insurance_expiry_date)} (${updated.insurance_document_name}) · Inspection exp. ${formatDateDDMMYYYY(updated.inspection_expiry_date)} (${updated.inspection_document_name}).`,
+                vehicleId: updated.id,
+                createdAt: new Date().toISOString(),
+                read: false
+            });
+            $('docUpdateDialog').close();
+            toast(`Certificates updated for ${updated.model} (${updated.license_plate}).`);
+            await loadAll();
+        } catch (err) {
+            $('docUpdateError').textContent = err.message || 'Unable to update vehicle certificates.';
+        }
+    });
+
+    document.addEventListener('click', async event => {
+        const closeTarget = event.target.closest('[data-close]');
+        if (closeTarget) {
+            $(closeTarget.dataset.close)?.close();
+            return;
+        }
+
+        const actionEl = event.target.closest('[data-action]');
+        if (!actionEl) return;
+        const action = actionEl.dataset.action;
+        const id = actionEl.dataset.id;
+
+        try {
+            if (action === 'approve-courier') {
+                await api.post(`/users/${id}/approve`);
+                toast('Courier approved.');
+                await loadAll();
+            } else if (action === 'reject-courier') {
+                await api.post(`/users/${id}/reject`);
+                toast('Courier rejected.');
+                await loadAll();
+            } else if (action === 'edit') {
+                openCourierDialog(id);
+            } else if (action === 'delete') {
+                const c = couriers.find(x => Number(x.id) === Number(id));
+                if (await confirmAction(`Delete courier ${c ? c.name : '#' + id}?`)) {
+                    await api.del(`/users/${id}`);
+                    toast('Courier deleted.');
+                    await loadAll();
+                }
+            } else if (action === 'approve-vehicle') {
+                await api.post(`/vehicles/${id}/approve`);
+                toast('Vehicle approved for the shared pool.');
+                await loadAll();
+            } else if (action === 'reject-vehicle') {
+                await api.post(`/vehicles/${id}/reject`);
+                toast('Vehicle rejected.');
+                await loadAll();
+            } else if (action === 'update-vehicle-docs') {
+                openVehicleDocUpdate(id);
+            } else if (action === 'delete-vehicle') {
+                const v = vehicles.find(x => Number(x.id) === Number(id));
+                if (await confirmAction(`Delete vehicle ${v ? `${v.model} (${v.license_plate})` : '#' + id}?`)) {
+                    await api.del(`/vehicles/${id}`);
+                    toast('Vehicle deleted.');
+                    await loadAll();
+                }
+            } else if (action === 'mark-notif-read') {
+                readAlertIds.add(id);
+                const found = recentNotifications.find(n => n.id === id);
+                if (found) found.read = true;
+                render();
+            }
+        } catch (err) {
+            toast(err.message || 'Action failed.');
+        }
+    });
+
+    $('addCourier')?.addEventListener('click', () => openCourierDialog(null));
+    $('markAllReadBtn')?.addEventListener('click', () => {
+        buildAllAlertsAndNotifications().forEach(n => {
+            readAlertIds.add(n.id);
+            n.read = true;
+        });
+        render();
+        toast('All alerts marked as read.');
+    });
+
+    ['courierSearch', 'courierApprovalFilter', 'courierFilter', 'vehicleSearch', 'approvalFilter', 'certificateFilter', 'notifFilter'].forEach(id => {
+        $(id)?.addEventListener('input', render);
+        $(id)?.addEventListener('change', render);
+    });
+
+    const resetBtn = $('resetDemo');
+    if (resetBtn) {
+        resetBtn.textContent = 'Refresh from server';
+        resetBtn.addEventListener('click', async () => {
+            await loadAll();
+            toast('Staff panel refreshed from the server.');
         });
     }
 
-    window.addEventListener('hashchange', nav);
-    window.addEventListener('storage', event => {
-        if (event.key === 'cms_vehicles' || event.key === 'cms_route_assignments' || event.key === NOTIF_KEY || event.key === 'cms_users') {
-            render();
-            toast('Operational data or vehicle certificates updated.');
-            return;
+    // Highlight active sidebar link
+    function syncNav() {
+        const hash = (location.hash || '#overview').slice(1);
+        document.querySelectorAll('[data-nav]').forEach(link => {
+            link.classList.toggle('active', link.dataset.nav === hash);
+        });
+    }
+    window.addEventListener('hashchange', syncNav);
+    syncNav();
+
+    // =========================================================================
+    // INITIALIZATION (GET /api/me -> load couriers + vehicles)
+    // =========================================================================
+    (async function init() {
+        try {
+            me = await api.get('/me');
+            if (!['staff', 'admin'].includes(me.role)) {
+                warnBanner(`You are logged in as ${me.role}. Log in with a Staff or Admin account to use this panel.`);
+                return;
+            }
+            if ($('staffWorkspaceLabel')) $('staffWorkspaceLabel').textContent = `Staff · ${me.name}`;
+            if ($('staffAvatar')) $('staffAvatar').textContent = api.initials(me.name) || 'ST';
+            await loadAll();
+        } catch (err) {
+            if (err.status === 401 || err.status === 403) {
+                window.location.replace('login.html');
+                return;
+            }
+            warnBanner(err.message || 'Unable to connect to the CourierFlow server.');
         }
-        if (event.key !== KEY && event.key !== null) return;
-        state = read();
-        document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
-        render();
-        toast('Data changed in another tab. The list has been refreshed.');
-    });
-
-    render();
-    nav();
+    })();
 })();
-

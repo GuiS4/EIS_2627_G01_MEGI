@@ -36,6 +36,7 @@ final class Container {
 
     // Business Logic Layer
     public function auth(): Auth { return $this->once('auth', fn() => new Auth($this->userRepo())); }
+    public function authService(): S\AuthService { return $this->once('authService', fn() => new S\AuthService($this->userRepo())); }
     public function pricing(): S\PricingService { return $this->once('pricing', fn() => new S\PricingService($this->pricingRepo())); }
     public function dispatch(): S\DispatchService {
         return $this->once('dispatch', fn() => new S\DispatchService($this->pdo, $this->orderRepo(), $this->userRepo(), $this->proposalRepo()));
@@ -52,6 +53,8 @@ final class Container {
     }
     public function products(): S\ProductService { return $this->once('products', fn() => new S\ProductService($this->productRepo())); }
     public function accounts(): S\AccountService { return $this->once('accounts', fn() => new S\AccountService($this->userRepo())); }
+    public function vehicles(): S\VehicleService { return $this->once('vehicles', fn() => new S\VehicleService($this->vehicleRepo(), $this->userRepo())); }
+    public function users(): S\UserService { return $this->once('users', fn() => new S\UserService($this->userRepo())); }
     public function admin(): S\AdminService {
         return $this->once('admin', fn() => new S\AdminService($this->userRepo(), $this->statsRepo(), $this->orders()));
     }

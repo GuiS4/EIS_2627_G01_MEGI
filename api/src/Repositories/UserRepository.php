@@ -116,4 +116,21 @@ final class UserRepository {
     public function countByRoleAndApproval(): array {
         return $this->pdo->query('SELECT role, approval_status, COUNT(*) AS total FROM users GROUP BY role, approval_status')->fetchAll();
     }
+
+    public function findAll(?string $role = null): array {
+        if ($role !== null) {
+            return $this->findByRole($role);
+        }
+        return $this->pdo->query('SELECT u.id, u.name, u.username, u.email, u.phone, u.nif, u.department, u.role, u.approval_status,
+                u.approved_by, a.name AS approved_by_name, a.email AS approved_by_email, u.created_at
+            FROM users u LEFT JOIN users a ON a.id = u.approved_by ORDER BY u.created_at DESC, u.id DESC')->fetchAll();
+    }
+
+    public function setRole(int $id, string $role): void {
+        if (!in_array($role, ['client', 'courier', 'staff', 'admin'], true)) {
+            throw new InvalidArgumentException('Unsupported role');
+        }
+        $stmt = $this->pdo->prepare('UPDATE users SET role = :role WHERE id = :id');
+        $stmt->execute(['role' => $role, 'id' => $id]);
+    }
 }

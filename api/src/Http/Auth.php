@@ -33,8 +33,9 @@ final class Auth {
         $user = $this->user();
         if (!$user) throw new LogisticsException('Please log in first', 401);
         if ($roles && !in_array($user['role'], $roles, true)) throw LogisticsException::forbidden();
-        if ($user['role'] === 'courier' && $user['approval_status'] !== 'Approved') {
-            throw LogisticsException::forbidden('Your courier account is still waiting for staff approval');
+        if (in_array($user['role'], ['courier', 'staff'], true) && $user['approval_status'] !== 'Approved') {
+            $approver = $user['role'] === 'courier' ? 'staff' : 'admin';
+            throw LogisticsException::forbidden("Your {$user['role']} account is still waiting for {$approver} approval");
         }
         return $user;
     }

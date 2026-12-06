@@ -32,4 +32,9 @@ final class Request {
     public function int(string $param): int {
         return (int)$this->params[$param];
     }
+
+    public function query(string $key, ?string $default = null): ?string {
+        $val = $_GET[$key] ?? null;
+        return is_string($val) && trim($val) !== '' ? trim($val) : $default;
+    }
 }

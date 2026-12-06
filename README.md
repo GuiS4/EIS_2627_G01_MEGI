@@ -16,11 +16,11 @@ Courier Management System (Sprint 1 Frontend Prototype) developed for the Enterp
 │   ├── teams.css                            # Teams page styling
 │   └── vehicles.css                         # Fleet & vehicles page styling
 ├── js/                                      # Client-side scripts
-│   ├── main.js                              # Shared utilities, CFApi (PHP REST API helper), public stats, demo login
+│   ├── main.js                              # Shared utilities, CFApi (PHP REST API helper), public stats, PHP session auth
 │   ├── client.js                            # Client portal: products, order + live price, payment, tracking, RTO fee, e-POD (API)
 │   ├── courier.js                           # Courier: 60 s proposals, route pooling + vehicle check, stops, re-weighing, e-POD, history (API)
-│   ├── vehicles.js                          # Shared fleet pool & vehicle registration
-│   ├── staff.js                             # Staff panel (courier & vehicle approvals, document expiry alerts)
+│   ├── vehicles.js                          # Shared fleet pool & vehicle registration (API)
+│   ├── staff.js                             # Staff panel: courier & vehicle approvals, certificate alerts (API)
 │   └── admin.js                             # Admin: KPIs, analytics, pricing, staff approvals, personal info (API)
 ├── ER diagram (first draft).drawio.png      # Entity-Relationship (ER) diagram
 ├── index.html                               # Public landing page
@@ -45,7 +45,7 @@ Courier Management System (Sprint 1 Frontend Prototype) developed for the Enterp
 
 ## Running the Application
 
-The client, courier and admin pages read and write their data through the PHP API, so they need PHP + MySQL (see *Logistics Engine* below). On macOS with XAMPP: start MySQL in XAMPP, then run `./start-local.sh` and open the printed login link. The staff and vehicles pages are still the Sprint 1 localStorage prototype.
+All workspace pages (`login`, `register`, `client`, `courier`, `vehicles`, `staff`, `admin`) read and write their data through the PHP REST API (`api/`) backed by MySQL. On macOS with XAMPP: start MySQL in XAMPP, then run `./start-local.sh`, or run `php -S localhost:8000 tests/dev_server.php` with Homebrew/MAMP MySQL and log in at `http://localhost:8000/login.html`.
 
 ## Logistics Engine (Sprint 2 backend)
 
@@ -66,7 +66,10 @@ Optional environment variables: `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, 
 | :--- | :--- | :--- |
 | `GET /api/pricing` · `POST /api/pricing/quote` | anyone | Current rates · price breakdown for a shipment |
 | `PUT /api/admin/pricing` | admin | Change base fee, rate per km, rate per kg |
-| `POST /api/orders` · `GET /api/orders` · `GET /api/orders/{id}` | client | Create (priced with OSRM distance), list, track |
+| `POST /api/auth/register` · `/login` · `/logout` · `GET /api/auth/session` | anyone | Password-hashed registration, PHP session login/logout, session status |
+| `GET /api/vehicle-types` · `GET/POST /api/vehicles` · `GET/PUT/DELETE /api/vehicles/{id}` · `POST .../{id}/approve` · `/reject` | courier · staff/admin | Shared fleet CRUD, certificate updates, staff/admin approval |
+| `GET/POST /api/users` · `GET/PUT/DELETE /api/users/{id}` · `POST .../{id}/approve` · `/reject` | staff · admin | Role-scoped user CRUD, role management, courier/staff approvals |
+| `POST /api/orders` · `GET /api/orders` · `GET/PUT/DELETE /api/orders/{id}` · `GET /api/staff/orders` | client · staff/admin | Create, list, track, edit/delete unpaid pending orders, staff overview |
 | `POST /api/orders/{id}/demo-pay` | client | **Stand-in for MockGateway (WP1)**: marks paid and dispatches |
 | `GET /api/courier/proposals` | courier | Proposals with seconds left (also expires old ones and re-dispatches) |
 | `POST /api/proposals/{id}/accept` · `/decline` | courier | Answer within 60 s; decline goes to the next nearest courier |
@@ -86,6 +89,8 @@ For the payment module (WP1): after a successful MockGateway payment, set the or
 
 ### Tests
 ```bash
+php tests/auth_integration.php        # registration, password hashing, login, session & logout on local MySQL
+php tests/core_api_integration.php    # vehicles CRUD, users/roles CRUD, unpaid order update/delete on local MySQL
 php tests/logistics_unit.php          # pricing (spec example = €9.70), capacity, stop order — no DB needed
 php tests/logistics_integration.php   # full flow on local MySQL, rolled back at the end
 ```

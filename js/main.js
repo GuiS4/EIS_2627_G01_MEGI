@@ -3,6 +3,85 @@
 "use strict";
 
 // =====================================
+// COURIERFLOW - PHP REST API HELPER (window.CFApi)
+// Used by the client, courier and admin pages and by the public stats on index.html.
+// Works from any folder: http://localhost/EIS_2627_G01_MEGI/courier.html -> .../EIS_2627_G01_MEGI/api
+// =====================================
+
+window.CFApi = (() => {
+    const BASE = location.pathname.substring(0, location.pathname.lastIndexOf("/") + 1) + "api";
+
+    async function call(method, path, body) {
+        const options = { method, credentials: "same-origin", headers: { Accept: "application/json" } };
+        if (body !== undefined) {
+            options.headers["Content-Type"] = "application/json";
+            options.body = JSON.stringify(body);
+        }
+        let response;
+        try {
+            response = await fetch(BASE + path, options);
+        } catch (_) {
+            throw Object.assign(new Error("Cannot reach the server. Is PHP running?"), { status: 0 });
+        }
+        let data = null;
+        try { data = await response.json(); } catch (_) { /* empty or non-JSON body */ }
+        if (!response.ok) {
+            const error = new Error((data && data.error) || `Request failed (${response.status})`);
+            error.status = response.status;
+            error.details = data && data.details;
+            throw error;
+        }
+        return data;
+    }
+
+    const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+    const money = value => "€" + Number(value || 0).toFixed(2);
+    const kg = value => value === null || value === undefined ? "—" : Number(value).toFixed(2) + " kg";
+    const num = value => String(Number((Number(value) || 0).toFixed(4)));
+    // "2026-12-06 15:27:00" (MySQL) or ISO -> "06/12/2026, 15:27"
+    const date = value => {
+        if (!value) return "—";
+        const dt = new Date(String(value).replace(" ", "T"));
+        if (!Number.isFinite(dt.getTime())) return String(value);
+        const pad = n => String(n).padStart(2, "0");
+        return `${pad(dt.getDate())}/${pad(dt.getMonth() + 1)}/${dt.getFullYear()}, ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+    };
+    const STATUS_CLASS = {
+        "Pending": "lg-st-pending", "Initiated": "lg-st-initiated", "In Progress": "lg-st-progress",
+        "RTO Hold": "lg-st-rto", "Completed": "lg-st-done", "Cancelled": "lg-st-cancelled"
+    };
+    const badge = status => `<span class="lg-badge ${STATUS_CLASS[status] || ""}">${esc(status)}</span>`;
+    // Order status pill in the Sprint 1 accordion style (css/courier.css + css/logistics.css)
+    const PILL_CLASS = {
+        "Pending": "status-available", "Initiated": "status-accepted", "In Progress": "status-picked_up",
+        "RTO Hold": "status-rto", "Completed": "status-delivered", "Cancelled": "status-cancelled"
+    };
+    const pill = status => `<span class="order-status ${PILL_CLASS[status] || "status-available"}">${esc(status)}</span>`;
+    const initials = name => String(name || "").trim().split(/\s+/).map(w => w[0]).slice(0, 2).join("").toUpperCase();
+
+    return {
+        get: path => call("GET", path),
+        post: (path, body = {}) => call("POST", path, body),
+        put: (path, body = {}) => call("PUT", path, body),
+        del: path => call("DELETE", path),
+        esc, money, kg, num, date, badge, pill, initials
+    };
+})();
+
+// Public landing page: live numbers for unregistered visitors (Sprint 2 spec, section 3).
+document.addEventListener("DOMContentLoaded", async () => {
+    const grid = document.querySelector("#stats .stats-grid");
+    if (!grid) return;
+    try {
+        const s = await window.CFApi.get("/stats/public");
+        const esc = window.CFApi.esc;
+        const tiles = [[s.routes_completed_today, "Routes completed today"], [s.couriers, "Couriers"],
+            ...s.vehicles_by_type.map(v => [v.total, `${v.type} vehicles`])];
+        grid.innerHTML = tiles.map(([value, label]) => `<div class="stat"><strong>${esc(value)}</strong><span>${esc(label)}</span></div>`).join("");
+    } catch (_) { /* API offline: keep the static numbers */ }
+});
+
+// =====================================
 // COURIERFLOW - DEMO AUTHENTICATION
 // Sprint 1 frontend prototype only
 // =====================================

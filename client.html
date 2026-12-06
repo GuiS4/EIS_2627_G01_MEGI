@@ -22,6 +22,8 @@
 
     <link rel="stylesheet" href="css/courier.css">
 
+    <link rel="stylesheet" href="css/logistics.css">
+
     <!-- Leaflet CSS (integrity hash must match the official 1.9.4 release) -->
     <link
         rel="stylesheet"
@@ -148,10 +150,10 @@
 
         <div class="sidebar-note">
 
-            <strong>Your local workspace</strong>
+            <strong>Your workspace</strong>
 
             <p>
-                Products and orders are saved in this browser only.<br>No real orders are dispatched.
+                Products and orders are stored on the CourierFlow server.<br>Payments use a demo stand-in.
             </p>
 
         </div>
@@ -165,11 +167,14 @@
 
             <div class="demo-notice">
 
-                <strong>DEMO MODE</strong>
+                <strong>LIVE DATA</strong>
 
-                <span>Sample data · No backend · Changes saved in this browser only.</span>
+                <span>Connected to the CourierFlow server (PHP API + MySQL) · Payments are a demo stand-in.</span>
 
             </div>
+
+            <p id="clientMessage" class="lg-banner info" role="status" hidden></p>
+            <p id="clientAuth" class="lg-banner warn" hidden>Log in with a client account to see your products and orders.</p>
 
             <noscript>
 
@@ -378,7 +383,7 @@
                         <h2>Create an order</h2>
 
                         <p class="section-description">
-                            Select one or more products and enter the pickup and delivery GPS coordinates.
+                            Select your products, click the map to set pickup (A) and delivery (B), get the price and place the order.
                         </p>
 
                     </div>
@@ -410,6 +415,16 @@
                             </div>
 
                             <h3>Pickup location (origin)</h3>
+
+                            <div class="form-group">
+
+                                <label for="originAddress">Pickup address</label>
+
+                                <input type="text" id="originAddress" maxlength="255" placeholder="Rua Dr. Roberto Frias, Porto">
+
+                                <span class="error-message" id="originAddressError"></span>
+
+                            </div>
 
                             <div class="form-row">
 
@@ -445,6 +460,16 @@
 
                             <h3>Delivery location (destination)</h3>
 
+                            <div class="form-group">
+
+                                <label for="destAddress">Delivery address</label>
+
+                                <input type="text" id="destAddress" maxlength="255" placeholder="Avenida dos Aliados, Porto">
+
+                                <span class="error-message" id="destAddressError"></span>
+
+                            </div>
+
                             <div class="form-row">
 
                                 <div class="form-group">
@@ -477,9 +502,15 @@
 
                             </div>
 
+                            <div id="quoteBox" class="quote-box" aria-live="polite"></div>
+
                             <div class="order-actions">
 
-                                <button type="submit" class="btn btn-primary">
+                                <button type="button" id="getQuote" class="btn btn-outline">
+                                    Get price
+                                </button>
+
+                                <button type="submit" id="placeOrder" class="btn btn-primary" disabled>
                                     Create order
                                 </button>
 
@@ -515,7 +546,7 @@
                         </p>
 
                         <p class="map-caption">
-                            <span class="legend-dot pickup"></span> Pickup <span class="legend-dot dropoff"></span> Drop-off · Markers update as you type valid coordinates · OpenStreetMap.
+                            <span class="legend-dot pickup"></span> Pickup <span class="legend-dot dropoff"></span> Drop-off · Click the map: first click = pickup (A), second click = delivery (B). You can also type the coordinates.
                         </p>
 
                     </div>
@@ -538,7 +569,7 @@
                         <h2>My orders</h2>
 
                         <p class="section-description">
-                            Open an order to see its stops, products and current status.
+                            Open an order to see its stops, products, price, courier and timeline. Pay new orders to send them to the nearest courier.
                         </p>
 
                     </div>
@@ -563,7 +594,7 @@
                         <h2>Order history</h2>
 
                         <p class="section-description">
-                            Your completed and cancelled orders, newest first.
+                            Your delivered and returned orders, newest first, with the electronic proof of delivery.
                         </p>
 
                     </div>
@@ -576,7 +607,7 @@
 
             <!-- FOOTER -->
             <footer>
-                CourierFlow <span>Client workspace · Local demonstration</span>
+                CourierFlow <span>Client workspace · Live data</span>
             </footer>
 
         </div>

@@ -45,6 +45,46 @@ final class OrderRepository {
         return $stmt->rowCount() > 0;
     }
 
+    public function updateUnpaidPending(int $id, array $data): bool {
+        $stmt = $this->pdo->prepare("UPDATE orders
+            SET origin_address = :origin_address,
+                destination_address = :destination_address,
+                origin_lat = :origin_lat,
+                origin_lng = :origin_lng,
+                destination_lat = :destination_lat,
+                destination_lng = :destination_lng,
+                distance_km = :distance_km,
+                declared_weight_kg = :declared_weight_kg,
+                volume_m3 = :volume_m3,
+                total_price = :total_price
+            WHERE id = :id AND status = 'Pending' AND payment_status IN ('Unpaid', 'Failed')");
+        $stmt->execute([
+            'origin_address' => $data['origin_address'],
+            'destination_address' => $data['destination_address'],
+            'origin_lat' => $data['origin_lat'],
+            'origin_lng' => $data['origin_lng'],
+            'destination_lat' => $data['destination_lat'],
+            'destination_lng' => $data['destination_lng'],
+            'distance_km' => $data['distance_km'],
+            'declared_weight_kg' => $data['declared_weight_kg'],
+            'volume_m3' => $data['volume_m3'],
+            'total_price' => $data['total_price'],
+            'id' => $id,
+        ]);
+        return $stmt->rowCount() > 0;
+    }
+
+    public function clearProducts(int $orderId): void {
+        $stmt = $this->pdo->prepare('DELETE FROM order_products WHERE order_id = :id');
+        $stmt->execute(['id' => $orderId]);
+    }
+
+    public function deleteUnpaidPending(int $id): bool {
+        $stmt = $this->pdo->prepare("DELETE FROM orders WHERE id = :id AND status = 'Pending' AND payment_status IN ('Unpaid', 'Failed')");
+        $stmt->execute(['id' => $id]);
+        return $stmt->rowCount() === 1;
+    }
+
 
     // ---------------------------------------------------------------------
     // Logistics engine (WP2, WP3, WP4)

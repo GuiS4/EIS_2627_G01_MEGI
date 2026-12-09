@@ -1,570 +1,406 @@
-
 // =====================================
-// COURIERFLOW - VEHICLES MANAGEMENT
-// =====================================
-
-"use strict";
-
-const VEHICLE_KEY = "cms_vehicles";
-
-const vehicleForm = document.getElementById("vehicleForm");
-const vehiclesList = document.getElementById("vehiclesList");
-const vehicleMessage = document.getElementById("vehicleMessage");
-
-// Current demo user
-const session = JSON.parse(
-    sessionStorage.getItem("cms_current_user") || "null"
-);
-
-const DEMO_COURIERS = {
-    "CR-001": "Alex Silva",
-    "CR-002": "Maria Costa",
-    "CR-003": "Daniel Santos",
-    "CR-004": "Sofia Pereira"
-};
-
-function getActiveCourierIdentity() {
-    if (session && session.role === "courier" && session.id) {
-        return {
-            id: session.id,
-            name: session.name || "Courier"
-        };
-    }
-    const storedDemoId = localStorage.getItem("courierflow.active_courier_id");
-    if (storedDemoId && DEMO_COURIERS[storedDemoId]) {
-        return {
-            id: storedDemoId,
-            name: DEMO_COURIERS[storedDemoId]
-        };
-    }
-    return {
-        id: "CR-001",
-        name: "Alex Silva"
-    };
-}
-
-// Demo only: sessionStorage is not secure authentication.
-const activeCourier = getActiveCourierIdentity();
-const courierId = activeCourier.id;
-const courierName = activeCourier.name;
-
-function resolveSubmitterName(vehicle) {
-    if (vehicle.submitted_by_courier_name) return vehicle.submitted_by_courier_name;
-    const subId = vehicle.submitted_by_courier_id || vehicle.courier_id;
-    if (subId && DEMO_COURIERS[subId]) return DEMO_COURIERS[subId];
-    try {
-        const users = JSON.parse(localStorage.getItem("cms_users") || "[]");
-        const found = users.find(u => u.id === subId);
-        if (found && found.name) return found.name;
-    } catch { /* ignore */ }
-    return subId === "demo-courier" ? "Alex Silva" : (subId || "Unknown Courier");
-}
-
-function isSubmittedByCurrentCourier(vehicle) {
-    const current = getActiveCourierIdentity();
-    const submitterId = vehicle.submitted_by_courier_id || vehicle.courier_id;
-    if (!submitterId) return false;
-    if (submitterId === current.id) return true;
-    if (current.id === "CR-001" && submitterId === "demo-courier") return true;
-    return false;
-}
-
-// =====================================
-// STORAGE (delegates to shared store in main.js)
+// COURIERFLOW - VEHICLES MANAGEMENT (PHP REST API + MySQL)
 // =====================================
 
-function getVehicles() {
-    return getSharedVehicles();
-}
+(() => {
+    "use strict";
 
-function saveVehicles(vehicles) {
-    saveSharedVehicles(vehicles);
-}
+    const api = window.CFApi;
+    const vehicleForm = document.getElementById("vehicleForm");
+    const vehiclesList = document.getElementById("vehiclesList");
+    const vehicleMessage = document.getElementById("vehicleMessage");
+    const vehicleTypeSelect = document.getElementById("vehicleType");
+    const maxWeightInput = document.getElementById("maxWeight");
+    const maxVolumeInput = document.getElementById("maxVolume");
 
-// =====================================
-// DATE VALIDATION
-// =====================================
+    let currentUser = null;
+    let vehicleTypes = [];
+    let vehicles = [];
 
-function todayISO() {
-    const now = new Date();
+    // =====================================
+    // DATE & MESSAGE HELPERS
+    // =====================================
 
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, "0");
-    const day = String(now.getDate()).padStart(2, "0");
-
-    return `${year}-${month}-${day}`;
-}
-
-function isExpired(dateString) {
-    return !dateString || dateString < todayISO();
-}
-
-function formatDateDDMMYYYY(value) {
-    if (!value) return "—";
-    const str = String(value).trim();
-    const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(str);
-    if (isoMatch) {
-        return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
-    }
-    const dt = new Date(str);
-    if (!Number.isFinite(dt.getTime())) return str;
-    const pad = n => String(n).padStart(2, "0");
-    return `${pad(dt.getDate())}/${pad(dt.getMonth() + 1)}/${dt.getFullYear()}`;
-}
-
-// =====================================
-// MESSAGE
-// =====================================
-
-function showVehicleMessage(message, type) {
-    vehicleMessage.textContent = message;
-    vehicleMessage.className =
-        "vehicle-message " + type;
-}
-
-// =====================================
-// VEHICLE REGISTRATION
-// =====================================
-
-vehicleForm.addEventListener("submit", function(event) {
-
-    event.preventDefault();
-
-    const type = document.getElementById("vehicleType").value;
-
-    const model = document.getElementById("vehicleModel").value.trim();
-
-    const plate = document.getElementById("licensePlate")
-        .value.trim().toUpperCase();
-
-    const weightRaw = document.getElementById("maxWeight").value;
-    const volumeRaw = document.getElementById("maxVolume").value;
-
-    const weight = Number(weightRaw);
-    const volume = Number(volumeRaw);
-
-    const insuranceExpiry =
-        document.getElementById("insuranceExpiry").value;
-
-    const inspectionExpiry =
-        document.getElementById("inspectionExpiry").value;
-
-    const insuranceFile =
-        document.getElementById("insuranceDoc").files[0];
-
-    const inspectionFile =
-        document.getElementById("inspectionDoc").files[0];
-
-    // Required text fields
-
-    if (!type || !model || !plate) {
-        showVehicleMessage(
-            "Please complete all vehicle information.",
-            "error"
-        );
-        return;
+    function todayISO() {
+        const now = new Date();
+        const year = now.getFullYear();
+        const month = String(now.getMonth() + 1).padStart(2, "0");
+        const day = String(now.getDate()).padStart(2, "0");
+        return `${year}-${month}-${day}`;
     }
 
-    // Capacity validation
-
-    if (
-        weightRaw === "" ||
-        volumeRaw === "" ||
-        !Number.isFinite(weight) ||
-        !Number.isFinite(volume) ||
-        weight <= 0 ||
-        volume <= 0
-    ) {
-        showVehicleMessage(
-            "Weight and volume must be positive numbers.",
-            "error"
-        );
-        return;
+    function isExpired(dateString) {
+        return !dateString || dateString < todayISO();
     }
 
-    // Document validation
-
-    if (!insuranceExpiry || !inspectionExpiry) {
-        showVehicleMessage(
-            "Please enter both document expiry dates.",
-            "error"
-        );
-        return;
+    function formatDateDDMMYYYY(value) {
+        if (!value) return "—";
+        const str = String(value).trim();
+        const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(str);
+        if (isoMatch) {
+            return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+        }
+        return api.date(value);
     }
 
-    if (!insuranceFile || !inspectionFile) {
-        showVehicleMessage(
-            "Please select both certificates.",
-            "error"
-        );
-        return;
+    function showVehicleMessage(message, type) {
+        if (!vehicleMessage) return;
+        vehicleMessage.textContent = message;
+        vehicleMessage.className = "vehicle-message " + type;
     }
 
-    // Document file type validation
-
-    const allowedExtensions = /\.(pdf|png|jpe?g)$/i;
-
-    if (
-        !allowedExtensions.test(insuranceFile.name) ||
-        !allowedExtensions.test(inspectionFile.name)
-    ) {
-        showVehicleMessage(
-            "Certificates must be PDF, JPG or PNG files.",
-            "error"
-        );
-        return;
+    function canManageVehicle(vehicle) {
+        if (!currentUser) return false;
+        if (currentUser.role === "staff" || currentUser.role === "admin") return true;
+        return Number(vehicle.courier_id) === Number(currentUser.id);
     }
 
-    // An expired certificate cannot be approved.
-    // It can still be registered and flagged for correction.
+    // =====================================
+    // VEHICLE TYPE CAPACITY AUTO-FILL
+    // =====================================
 
-    const vehicles = getVehicles();
-
-    // Prevent duplicate license plates
-
-    if (vehicles.some(v => v.license_plate === plate)) {
-        showVehicleMessage(
-            "This license plate is already registered.",
-            "error"
-        );
-        return;
+    function syncTypeCapacity() {
+        if (!vehicleTypeSelect || !maxWeightInput || !maxVolumeInput) return;
+        const selected = vehicleTypes.find(t => t.name === vehicleTypeSelect.value);
+        if (!selected) return;
+        maxWeightInput.value = String(selected.max_weight_kg);
+        maxVolumeInput.value = String(selected.max_volume_m3);
     }
 
-    // Create vehicle object matching the ER model
-
-    const currentIdentity = getActiveCourierIdentity();
-
-    const vehicle = {
-        id: crypto.randomUUID(),
-        courier_id: currentIdentity.id,
-        submitted_by_courier_id: currentIdentity.id,
-        submitted_by_courier_name: currentIdentity.name,
-
-        type_name: type,
-        model: model,
-        license_plate: plate,
-
-        max_weight_kg: weight,
-        max_vol_m3: volume,
-
-        insurance_expiry_date: insuranceExpiry,
-        inspection_expiry_date: inspectionExpiry,
-
-        // Demo only: filenames, not uploaded files
-        insurance_expiry_doc: insuranceFile.name,
-        inspection_expiry_doc: inspectionFile.name,
-
-        approval_status: "Pending",
-        approved_by: null,
-
-        doc_updated_at: new Date().toISOString(),
-        created_at: new Date().toISOString()
-    };
-
-    vehicles.push(vehicle);
-
-    try {
-        saveVehicles(vehicles);
-        const notifs = JSON.parse(localStorage.getItem("cms_staff_notifications") || "[]");
-        notifs.unshift({
-            id: `NOTIF-${Date.now()}`,
-            type: isExpired(insuranceExpiry) || isExpired(inspectionExpiry) ? "expired" : "updated",
-            title: `New Vehicle & Certificates Submitted · ${model} (${plate})`,
-            message: `${currentIdentity.name} submitted ${model} (${plate}) with insurance (${insuranceFile.name}, exp. ${formatDateDDMMYYYY(insuranceExpiry)}) and inspection (${inspectionFile.name}, exp. ${formatDateDDMMYYYY(inspectionExpiry)}).`,
-            vehicleId: vehicle.id,
-            createdAt: new Date().toISOString(),
-            read: false
-        });
-        localStorage.setItem("cms_staff_notifications", JSON.stringify(notifs));
-    } catch {
-        showVehicleMessage(
-            "Unable to save vehicle in browser storage.",
-            "error"
-        );
-        return;
+    if (vehicleTypeSelect) {
+        vehicleTypeSelect.addEventListener("change", syncTypeCapacity);
     }
 
-    vehicleForm.reset();
+    // =====================================
+    // DATA LOADING
+    // =====================================
 
-    showVehicleMessage(
-        "Vehicle registered. Pending staff approval.",
-        "success"
-    );
+    async function loadIdentity() {
+        try {
+            currentUser = await api.get("/me");
+            const label = document.getElementById("courierWorkspaceLabel");
+            const avatar = document.getElementById("courierAvatar");
+            const roleLabel = currentUser.role.charAt(0).toUpperCase() + currentUser.role.slice(1);
+            if (label) label.textContent = `${roleLabel} · ${currentUser.name}`;
+            if (avatar) avatar.textContent = api.initials(currentUser.name) || "CR";
 
-    renderVehicles();
-});
-
-// =====================================
-// VEHICLE LIST (ACCORDION)
-// =====================================
-
-function renderVehicles() {
-
-    const vehicles = getVehicles();
-
-    vehiclesList.replaceChildren();
-
-    if (vehicles.length === 0) {
-        const empty = document.createElement("p");
-        empty.className = "empty-state";
-        empty.textContent = "No vehicles registered yet.";
-        vehiclesList.appendChild(empty);
-        return;
+            if (!["courier", "staff", "admin"].includes(currentUser.role)) {
+                showVehicleMessage("Only Courier, Staff, or Admin accounts can manage vehicles.", "error");
+                return false;
+            }
+            return true;
+        } catch (err) {
+            if (err.status === 401 || err.status === 403) {
+                window.location.href = "login.html";
+                return false;
+            }
+            showVehicleMessage(err.message || "Unable to verify session.", "error");
+            return false;
+        }
     }
 
-    vehicles.forEach(function(vehicle) {
-
-        const details = document.createElement("details");
-        details.className = "vehicle-accordion-item";
-        details.name = "vehicle-accordion";
-
-        // Enforce only one open item at a time across all browsers
-        details.addEventListener("toggle", function() {
-            if (this.open) {
-                vehiclesList.querySelectorAll("details.vehicle-accordion-item").forEach(function(other) {
-                    if (other !== details && other.open) {
-                        other.open = false;
-                    }
+    async function loadVehicleTypes() {
+        try {
+            vehicleTypes = await api.get("/vehicle-types");
+            if (vehicleTypeSelect && vehicleTypes.length > 0) {
+                const currentValue = vehicleTypeSelect.value;
+                vehicleTypeSelect.replaceChildren();
+                const placeholder = document.createElement("option");
+                placeholder.value = "";
+                placeholder.textContent = "Select vehicle type";
+                vehicleTypeSelect.appendChild(placeholder);
+                vehicleTypes.forEach(t => {
+                    const opt = document.createElement("option");
+                    opt.value = t.name;
+                    opt.textContent = `${t.name} (max ${t.max_weight_kg} kg · ${t.max_volume_m3} m³)`;
+                    vehicleTypeSelect.appendChild(opt);
                 });
+                if (currentValue) vehicleTypeSelect.value = currentValue;
             }
-        });
-
-        // Summary row
-        const summary = document.createElement("summary");
-        summary.className = "vehicle-accordion-summary";
-
-        // Summary Left
-        const summaryLeft = document.createElement("div");
-        summaryLeft.className = "vehicle-summary-left";
-
-        const chevron = document.createElement("span");
-        chevron.className = "vehicle-chevron";
-        chevron.setAttribute("aria-hidden", "true");
-        chevron.textContent = "▸";
-
-        const summaryText = document.createElement("div");
-        summaryText.className = "vehicle-summary-text";
-
-        const titleRow = document.createElement("div");
-        titleRow.className = "vehicle-title-row";
-
-        const title = document.createElement("h3");
-        title.className = "vehicle-summary-title";
-        title.textContent = vehicle.model;
-
-        const plate = document.createElement("span");
-        plate.className = "vehicle-summary-plate";
-        plate.textContent = vehicle.license_plate;
-
-        const typeBadge = document.createElement("span");
-        typeBadge.className = "vehicle-summary-type";
-        typeBadge.textContent = vehicle.type_name;
-
-        titleRow.append(title, plate, typeBadge);
-
-        const sub = document.createElement("p");
-        sub.className = "vehicle-summary-sub";
-
-        const submitterLabel = document.createElement("span");
-        submitterLabel.textContent = "Submitted by ";
-        const submitterName = document.createElement("strong");
-        submitterName.textContent = resolveSubmitterName(vehicle);
-
-        const dot = document.createElement("span");
-        dot.textContent = " · ";
-
-        const capacitySpan = document.createElement("span");
-        capacitySpan.textContent = `${vehicle.max_weight_kg} kg · ${vehicle.max_vol_m3} m³`;
-
-        sub.append(submitterLabel, submitterName, dot, capacitySpan);
-
-        summaryText.append(titleRow, sub);
-        summaryLeft.append(chevron, summaryText);
-
-        // Summary Right (Approval Status badge)
-        const summaryRight = document.createElement("div");
-        summaryRight.className = "vehicle-summary-right";
-
-        const status = document.createElement("span");
-        status.className =
-            "vehicle-status " +
-            (vehicle.approval_status || "pending").toLowerCase();
-        status.textContent = vehicle.approval_status;
-
-        summaryRight.appendChild(status);
-        summary.append(summaryLeft, summaryRight);
-
-        // Accordion Body
-        const body = document.createElement("div");
-        body.className = "vehicle-accordion-body";
-
-        // Detailed fields grid
-        const infoGrid = document.createElement("div");
-        infoGrid.className = "vehicle-info";
-
-        const fields = [
-            ["Submitted By", resolveSubmitterName(vehicle)],
-            ["Vehicle Type", vehicle.type_name],
-            ["License Plate", vehicle.license_plate],
-            ["Max Weight", vehicle.max_weight_kg + " kg"],
-            ["Max Volume", vehicle.max_vol_m3 + " m³"],
-            ["Insurance Expiry", formatDateDDMMYYYY(vehicle.insurance_expiry_date)],
-            ["Inspection Expiry", formatDateDDMMYYYY(vehicle.inspection_expiry_date)],
-            ["Insurance File", vehicle.insurance_expiry_doc],
-            ["Inspection File", vehicle.inspection_expiry_doc]
-        ];
-
-        if (vehicle.approved_by) {
-            fields.push(["Reviewed By", vehicle.approved_by]);
+        } catch (_) {
+            // Keep static dropdown options if type list fails
         }
+    }
 
-        fields.forEach(function(field) {
-            const wrapper = document.createElement("div");
-
-            const label = document.createElement("span");
-            label.textContent = field[0];
-
-            const value = document.createElement("strong");
-            value.textContent = field[1];
-
-            wrapper.append(label, value);
-            infoGrid.appendChild(wrapper);
-        });
-
-        // Document validity
-        const expired =
-            isExpired(vehicle.insurance_expiry_date) ||
-            isExpired(vehicle.inspection_expiry_date);
-
-        const warning = document.createElement("p");
-        warning.className =
-            expired ? "document-warning" : "document-valid";
-        warning.textContent = expired
-            ? "Document expired: vehicle unavailable for allocation."
-            : "Documents are within their validity dates.";
-
-        // Delete action - only allowed for the courier who submitted the vehicle
-        const isOwner = isSubmittedByCurrentCourier(vehicle);
-        const actionsRow = document.createElement("div");
-        actionsRow.className = "vehicle-accordion-actions";
-
-        const deleteButton = document.createElement("button");
-        deleteButton.type = "button";
-        deleteButton.className = "vehicle-delete";
-        deleteButton.textContent = "Delete Vehicle";
-        deleteButton.disabled = !isOwner;
-        if (!isOwner) {
-            deleteButton.title = "Only the courier who submitted this vehicle can delete it.";
+    async function loadVehicles() {
+        try {
+            vehicles = await api.get("/vehicles");
+            renderVehicles();
+        } catch (err) {
+            showVehicleMessage(err.message || "Unable to load vehicles from server.", "error");
         }
+    }
 
-        deleteButton.addEventListener("click", function(event) {
-            event.stopPropagation();
+    async function syncCourierSidebarCounts() {
+        const availEl = document.getElementById("availableCount");
+        const activeEl = document.getElementById("activeCount");
+        if ((!availEl && !activeEl) || !currentUser || currentUser.role !== "courier") return;
 
-            if (!isSubmittedByCurrentCourier(vehicle)) {
+        try {
+            const [proposals, orders] = await Promise.all([
+                api.get("/courier/proposals").catch(() => []),
+                api.get("/courier/orders").catch(() => [])
+            ]);
+            const availCount = Array.isArray(proposals) ? proposals.length : 0;
+            const activeCount = Array.isArray(orders)
+                ? orders.filter(o => o && (o.status === "Initiated" || o.status === "In Progress" || o.status === "RTO Hold")).length
+                : 0;
+            if (availEl) availEl.textContent = String(availCount);
+            if (activeEl) activeEl.textContent = String(activeCount);
+        } catch (_) {
+            // Non-critical sidebar counter update
+        }
+    }
+
+    // =====================================
+    // VEHICLE REGISTRATION (POST /api/vehicles)
+    // =====================================
+
+    if (vehicleForm) {
+        vehicleForm.addEventListener("submit", async function(event) {
+            event.preventDefault();
+
+            const type = vehicleTypeSelect.value;
+            const model = document.getElementById("vehicleModel").value.trim();
+            const plate = document.getElementById("licensePlate").value.trim().toUpperCase();
+            const weightRaw = maxWeightInput.value;
+            const volumeRaw = maxVolumeInput.value;
+            const weight = Number(weightRaw);
+            const volume = Number(volumeRaw);
+            const insuranceExpiry = document.getElementById("insuranceExpiry").value;
+            const inspectionExpiry = document.getElementById("inspectionExpiry").value;
+            const insuranceFile = document.getElementById("insuranceDoc").files[0];
+            const inspectionFile = document.getElementById("inspectionDoc").files[0];
+
+            if (!type || !model || !plate) {
+                showVehicleMessage("Please complete all vehicle information.", "error");
+                return;
+            }
+            if (weightRaw === "" || volumeRaw === "" || !Number.isFinite(weight) || !Number.isFinite(volume) || weight <= 0 || volume <= 0) {
+                showVehicleMessage("Weight and volume must be positive numbers.", "error");
+                return;
+            }
+            if (!insuranceExpiry || !inspectionExpiry) {
+                showVehicleMessage("Please enter both document expiry dates.", "error");
+                return;
+            }
+            if (!insuranceFile || !inspectionFile) {
+                showVehicleMessage("Please select both certificates.", "error");
                 return;
             }
 
-            if (!confirm("Delete this vehicle?")) {
+            const allowedExtensions = /\.(pdf|png|jpe?g)$/i;
+            if (!allowedExtensions.test(insuranceFile.name) || !allowedExtensions.test(inspectionFile.name)) {
+                showVehicleMessage("Certificates must be PDF, JPG or PNG files.", "error");
                 return;
             }
 
-            const updated = getVehicles().filter(
-                v => v.id !== vehicle.id
-            );
+            const submitBtn = vehicleForm.querySelector('button[type="submit"]');
+            if (submitBtn) submitBtn.disabled = true;
 
             try {
-                saveVehicles(updated);
-                renderVehicles();
-            } catch {
-                showVehicleMessage(
-                    "Unable to delete vehicle.",
-                    "error"
-                );
+                await api.post("/vehicles", {
+                    vehicle_type: type,
+                    model: model,
+                    license_plate: plate,
+                    insurance_expiry_date: insuranceExpiry,
+                    inspection_expiry_date: inspectionExpiry,
+                    insurance_document_name: insuranceFile.name,
+                    inspection_document_name: inspectionFile.name
+                });
+
+                vehicleForm.reset();
+                showVehicleMessage("Vehicle registered on server. Pending staff approval.", "success");
+                await loadVehicles();
+            } catch (err) {
+                showVehicleMessage(err.message || "Unable to register vehicle.", "error");
+            } finally {
+                if (submitBtn) submitBtn.disabled = false;
             }
         });
+    }
 
-        actionsRow.appendChild(deleteButton);
+    // =====================================
+    // VEHICLE LIST (ACCORDION)
+    // =====================================
 
-        body.append(infoGrid, warning, actionsRow);
+    function renderVehicles() {
+        if (!vehiclesList) return;
+        vehiclesList.replaceChildren();
 
-        details.append(summary, body);
-        vehiclesList.appendChild(details);
-    });
-}
-
-// =====================================
-// SIDEBAR COUNTS & DEMO RESET SYNC
-// =====================================
-
-const ORDERS_KEY = "cms_orders";
-
-function syncCourierSidebarCounts() {
-    const availEl = document.getElementById("availableCount");
-    const activeEl = document.getElementById("activeCount");
-    if (!availEl && !activeEl) return;
-
-    const orders = getSharedOrders();
-    const availCount = orders.filter(function(order) {
-        return order && order.status === "Initiated";
-    }).length;
-    const activeCount = orders.filter(function(order) {
-        return order && order.status === "In Progress";
-    }).length;
-
-    if (availEl) availEl.textContent = String(availCount);
-    if (activeEl) activeEl.textContent = String(activeCount);
-}
-
-const resetDemoBtn = document.getElementById("resetDemo");
-if (resetDemoBtn) {
-    resetDemoBtn.addEventListener("click", function() {
-        if (!confirm("Reset demo data?\nThis restores shared vehicles, orders, and route assignments in this browser to the original sample dataset.")) {
+        if (!vehicles.length) {
+            const empty = document.createElement("p");
+            empty.className = "empty-state";
+            empty.textContent = "No vehicles registered yet.";
+            vehiclesList.appendChild(empty);
             return;
         }
-        saveVehicles(defaultSeedVehicles());
-        localStorage.setItem("cms_vehicles_seeded_v4", "1");
-        saveSharedOrders(defaultSeedOrders());
-        localStorage.setItem("cms_orders_seeded_v4", "1");
-        localStorage.setItem("cms_route_assignments", JSON.stringify(defaultRouteAssignments()));
-        syncCourierSidebarCounts();
-        renderVehicles();
-        showVehicleMessage("Demo data has been reset.", "success");
-    });
-}
 
-function renderCourierHeaderIdentity() {
-    const active = getActiveCourierIdentity();
-    const label = document.getElementById("courierWorkspaceLabel");
-    const avatar = document.getElementById("courierAvatar");
-    if (label) {
-        label.textContent = `Courier · ${active.name}`;
-    }
-    if (avatar) {
-        const initials = (active.name || "CR")
-            .trim()
-            .split(/\s+/)
-            .map(w => w[0])
-            .slice(0, 2)
-            .join("")
-            .toUpperCase();
-        avatar.textContent = initials || "CR";
-    }
-}
+        vehicles.forEach(function(vehicle) {
+            const details = document.createElement("details");
+            details.className = "vehicle-accordion-item";
+            details.name = "vehicle-accordion";
 
-// =====================================
-// INITIALIZATION
-// =====================================
+            details.addEventListener("toggle", function() {
+                if (this.open) {
+                    vehiclesList.querySelectorAll("details.vehicle-accordion-item").forEach(function(other) {
+                        if (other !== details && other.open) other.open = false;
+                    });
+                }
+            });
 
-renderCourierHeaderIdentity();
-syncCourierSidebarCounts();
-renderVehicles();
+            const summary = document.createElement("summary");
+            summary.className = "vehicle-accordion-summary";
 
-// Refresh if another tab updates the vehicles or shared orders state
-window.addEventListener("storage", function(event) {
-    if (event.key === VEHICLE_KEY || event.key === null) {
-        renderVehicles();
+            const summaryLeft = document.createElement("div");
+            summaryLeft.className = "vehicle-summary-left";
+
+            const chevron = document.createElement("span");
+            chevron.className = "vehicle-chevron";
+            chevron.setAttribute("aria-hidden", "true");
+            chevron.textContent = "▸";
+
+            const summaryText = document.createElement("div");
+            summaryText.className = "vehicle-summary-text";
+
+            const titleRow = document.createElement("div");
+            titleRow.className = "vehicle-title-row";
+
+            const title = document.createElement("h3");
+            title.className = "vehicle-summary-title";
+            title.textContent = vehicle.model;
+
+            const plate = document.createElement("span");
+            plate.className = "vehicle-summary-plate";
+            plate.textContent = vehicle.license_plate;
+
+            const typeBadge = document.createElement("span");
+            typeBadge.className = "vehicle-summary-type";
+            typeBadge.textContent = vehicle.vehicle_type;
+
+            titleRow.append(title, plate, typeBadge);
+
+            const sub = document.createElement("p");
+            sub.className = "vehicle-summary-sub";
+
+            const submitterLabel = document.createElement("span");
+            submitterLabel.textContent = "Submitted by ";
+            const submitterName = document.createElement("strong");
+            submitterName.textContent = vehicle.submitted_by_courier_name || "Courier";
+
+            const dot = document.createElement("span");
+            dot.textContent = " · ";
+
+            const capacitySpan = document.createElement("span");
+            capacitySpan.textContent = `${vehicle.max_weight_kg} kg · ${vehicle.max_volume_m3} m³`;
+
+            sub.append(submitterLabel, submitterName, dot, capacitySpan);
+
+            summaryText.append(titleRow, sub);
+            summaryLeft.append(chevron, summaryText);
+
+            const summaryRight = document.createElement("div");
+            summaryRight.className = "vehicle-summary-right";
+
+            const status = document.createElement("span");
+            status.className = "vehicle-status " + (vehicle.approval_status || "pending").toLowerCase();
+            status.textContent = vehicle.approval_status;
+
+            summaryRight.appendChild(status);
+            summary.append(summaryLeft, summaryRight);
+
+            const body = document.createElement("div");
+            body.className = "vehicle-accordion-body";
+
+            const infoGrid = document.createElement("div");
+            infoGrid.className = "vehicle-info";
+
+            const fields = [
+                ["Submitted By", vehicle.submitted_by_courier_name || "Courier"],
+                ["Vehicle Type", vehicle.vehicle_type],
+                ["License Plate", vehicle.license_plate],
+                ["Max Weight", `${vehicle.max_weight_kg} kg`],
+                ["Max Volume", `${vehicle.max_volume_m3} m³`],
+                ["Insurance Expiry", formatDateDDMMYYYY(vehicle.insurance_expiry_date)],
+                ["Inspection Expiry", formatDateDDMMYYYY(vehicle.inspection_expiry_date)],
+                ["Insurance File", vehicle.insurance_document_name],
+                ["Inspection File", vehicle.inspection_document_name]
+            ];
+
+            if (vehicle.approved_by_name) {
+                fields.push(["Reviewed By", vehicle.approved_by_name]);
+            }
+
+            fields.forEach(function(field) {
+                const wrapper = document.createElement("div");
+                const label = document.createElement("span");
+                label.textContent = field[0];
+                const value = document.createElement("strong");
+                value.textContent = field[1];
+                wrapper.append(label, value);
+                infoGrid.appendChild(wrapper);
+            });
+
+            const expired = isExpired(vehicle.insurance_expiry_date) || isExpired(vehicle.inspection_expiry_date);
+            const warning = document.createElement("p");
+            warning.className = expired ? "document-warning" : "document-valid";
+            warning.textContent = expired
+                ? "Document expired: vehicle unavailable for allocation."
+                : "Documents are within their validity dates.";
+
+            const canDelete = canManageVehicle(vehicle);
+            const actionsRow = document.createElement("div");
+            actionsRow.className = "vehicle-accordion-actions";
+
+            const deleteButton = document.createElement("button");
+            deleteButton.type = "button";
+            deleteButton.className = "vehicle-delete";
+            deleteButton.textContent = "Delete Vehicle";
+            deleteButton.disabled = !canDelete;
+            if (!canDelete) {
+                deleteButton.title = "Only the courier who submitted this vehicle (or Staff/Admin) can delete it.";
+            }
+
+            deleteButton.addEventListener("click", async function(event) {
+                event.stopPropagation();
+                if (!canManageVehicle(vehicle)) return;
+                if (!confirm(`Delete vehicle ${vehicle.model} (${vehicle.license_plate})?`)) return;
+
+                deleteButton.disabled = true;
+                try {
+                    await api.del(`/vehicles/${vehicle.id}`);
+                    showVehicleMessage(`Vehicle ${vehicle.license_plate} deleted.`, "success");
+                    await loadVehicles();
+                } catch (err) {
+                    deleteButton.disabled = false;
+                    showVehicleMessage(err.message || "Unable to delete vehicle.", "error");
+                }
+            });
+
+            actionsRow.appendChild(deleteButton);
+            body.append(infoGrid, warning, actionsRow);
+            details.append(summary, body);
+            vehiclesList.appendChild(details);
+        });
     }
-    if (event.key === ORDERS_KEY || event.key === null) {
-        syncCourierSidebarCounts();
+
+    // Repurpose the legacy "Reset demo data" button to refresh live server data
+    const resetDemoBtn = document.getElementById("resetDemo");
+    if (resetDemoBtn) {
+        resetDemoBtn.textContent = "Refresh from server";
+        resetDemoBtn.addEventListener("click", async function() {
+            await Promise.all([loadVehicleTypes(), loadVehicles(), syncCourierSidebarCounts()]);
+            showVehicleMessage("Fleet list refreshed from the CourierFlow server.", "success");
+        });
     }
-});
+
+    // =====================================
+    // INITIALIZATION
+    // =====================================
+
+    (async function init() {
+        const ok = await loadIdentity();
+        if (!ok) return;
+        await Promise.all([loadVehicleTypes(), loadVehicles(), syncCourierSidebarCounts()]);
+    })();
+})();

@@ -82,8 +82,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 });
 
 // =====================================
-// COURIERFLOW - DEMO AUTHENTICATION
-// Sprint 1 frontend prototype only
+// COURIERFLOW - AUTHENTICATION & SESSION SYNC
+// Uses PHP REST API (/api/auth/*) backed by MySQL and PHP sessions
 // =====================================
 
 (function syncPublicAndLogoutSession() {
@@ -93,13 +93,20 @@ document.addEventListener("DOMContentLoaded", async () => {
             sessionStorage.removeItem("cms_current_user");
             sessionStorage.removeItem("courierflow.demo.role");
         }
-        document.querySelectorAll('a[href="login.html"], #logoutBtn').forEach(function (link) {
-            if (link.id === "logoutBtn" || /logout/i.test(link.textContent || "")) {
-                link.addEventListener("click", function () {
-                    sessionStorage.removeItem("cms_current_user");
-                    sessionStorage.removeItem("courierflow.demo.role");
-                });
+        document.addEventListener("click", async function (event) {
+            const link = event.target.closest('a[href="login.html"], #logoutBtn');
+            if (!link) return;
+            if (link.id !== "logoutBtn" && !/logout/i.test(link.textContent || "")) return;
+
+            event.preventDefault();
+            try {
+                await window.CFApi.post("/auth/logout");
+            } catch (_) {
+                // Proceed to clear client state even if server is unreachable
             }
+            sessionStorage.removeItem("cms_current_user");
+            sessionStorage.removeItem("courierflow.demo.role");
+            window.location.href = link.getAttribute("href") || "login.html";
         });
         if (page === "" || page === "index.html") {
             const homeNavLinks = document.querySelectorAll('.sidebar nav .sidebar-links a');
@@ -125,16 +132,16 @@ function showError(inputId, errorId, message) {
     const input = document.getElementById(inputId);
     const error = document.getElementById(errorId);
 
-    error.textContent = message;
-    input.classList.add("input-error");
+    if (error) error.textContent = message;
+    if (input) input.classList.add("input-error");
 }
 
 function resetError(inputId, errorId) {
     const input = document.getElementById(inputId);
     const error = document.getElementById(errorId);
 
-    error.textContent = "";
-    input.classList.remove("input-error");
+    if (error) error.textContent = "";
+    if (input) input.classList.remove("input-error");
 }
 
 
@@ -145,22 +152,21 @@ function resetError(inputId, errorId) {
 const registerForm = document.getElementById("registerForm");
 
 if (registerForm) {
+    const registerFieldMap = {
+        name: ["name", "nameError"],
+        username: ["username", "usernameError"],
+        email: ["registerEmail", "registerEmailError"],
+        phone: ["phone", "phoneError"],
+        nif: ["nif", "nifError"],
+        role: ["role", "roleError"],
+        password: ["registerPassword", "registerPasswordError"],
+        confirm_password: ["confirmPassword", "confirmPasswordError"]
+    };
 
-    registerForm.addEventListener("submit", function(event) {
-
+    registerForm.addEventListener("submit", async function(event) {
         event.preventDefault();
 
-        const fields = [
-            ["name", "nameError"],
-            ["username", "usernameError"],
-            ["registerEmail", "registerEmailError"],
-            ["phone", "phoneError"],
-            ["nif", "nifError"],
-            ["role", "roleError"],
-            ["registerPassword", "registerPasswordError"],
-            ["confirmPassword", "confirmPasswordError"]
-        ];
-
+        const fields = Object.values(registerFieldMap);
         let valid = true;
 
         fields.forEach(function([inputId, errorId]) {
@@ -187,83 +193,33 @@ if (registerForm) {
         const password = document.getElementById("registerPassword").value;
         const confirmation = document.getElementById("confirmPassword").value;
 
-        if (email !== "" &&
-            !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-
-            showError(
-                "registerEmail",
-                "registerEmailError",
-                "Please enter a valid email."
-            );
+        if (email !== "" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            showError("registerEmail", "registerEmailError", "Please enter a valid email.");
             valid = false;
         }
 
         if (phone !== "" && !/^[+0-9() .-]{6,30}$/.test(phone)) {
-            showError(
-                "phone",
-                "phoneError",
-                "Please enter a valid phone number."
-            );
+            showError("phone", "phoneError", "Please enter a valid phone number.");
             valid = false;
         }
 
         if (nif !== "" && !/^\d{9}$/.test(nif)) {
-            showError(
-                "nif",
-                "nifError",
-                "NIF must contain 9 digits."
-            );
+            showError("nif", "nifError", "NIF must contain 9 digits.");
             valid = false;
         }
 
         if (password !== "" && password.length < 6) {
-            showError(
-                "registerPassword",
-                "registerPasswordError",
-                "Password must contain at least 6 characters."
-            );
+            showError("registerPassword", "registerPasswordError", "Password must contain at least 6 characters.");
             valid = false;
         }
 
         if (confirmation !== "" && password !== confirmation) {
-            showError(
-                "confirmPassword",
-                "confirmPasswordError",
-                "Passwords do not match."
-            );
+            showError("confirmPassword", "confirmPasswordError", "Passwords do not match.");
             valid = false;
         }
 
-        if (role !== "" &&
-            role !== "client" &&
-            role !== "courier" &&
-            role !== "staff") {
-
-            showError(
-                "role",
-                "roleError",
-                "Please select a valid account type."
-            );
-            valid = false;
-        }
-
-        const users = getUsers();
-
-        if (users.some(user => user.email === email)) {
-            showError(
-                "registerEmail",
-                "registerEmailError",
-                "This email is already registered."
-            );
-            valid = false;
-        }
-
-        if (users.some(user => user.username === username)) {
-            showError(
-                "username",
-                "usernameError",
-                "This username is already taken."
-            );
+        if (role !== "" && role !== "client" && role !== "courier" && role !== "staff") {
+            showError("role", "roleError", "Please select a valid account type.");
             valid = false;
         }
 
@@ -271,50 +227,30 @@ if (registerForm) {
             return;
         }
 
-        // DEMO ONLY:
-        // Passwords are stored locally in plain text.
-        // Never use this approach in production.
+        const submitBtn = registerForm.querySelector('button[type="submit"]');
+        if (submitBtn) submitBtn.disabled = true;
 
-        const approvalStatus = (role === "courier" || role === "staff")
-            ? "Pending"
-            : "Approved";
+        try {
+            const result = await window.CFApi.post("/auth/register", {
+                name,
+                username,
+                email,
+                phone,
+                nif,
+                role,
+                password,
+                confirm_password: confirmation
+            });
 
-        const nowIso = new Date().toISOString();
-        const newUser = {
-            id: role === "courier"
-                ? `CR-${crypto.randomUUID().slice(0, 6).toUpperCase()}`
-                : role === "staff"
-                    ? `ST-${crypto.randomUUID().slice(0, 6).toUpperCase()}`
-                    : crypto.randomUUID(),
-            name: name,
-            username: username,
-            email: email,
-            phone: phone,
-            nif: nif,
-            role: role,
-            approval_status: approvalStatus,
-            approved_by: null,
-            password: password,
-            created_at: nowIso,
-            createdAt: nowIso
-        };
-
-        users.push(newUser);
-
-        localStorage.setItem(
-            "cms_users",
-            JSON.stringify(users)
-        );
-
-        if (role === "courier") {
-            alert("Courier account created! Your account is pending Staff approval before login.");
-        } else if (role === "staff") {
-            alert("Staff account created! Your account is pending Admin approval before login.");
-        } else {
-            alert("Account created successfully! Please login.");
+            alert(result.message || "Account created successfully! Please log in.");
+            window.location.href = "login.html";
+        } catch (err) {
+            const targetField = err.details && err.details.field;
+            const pair = registerFieldMap[targetField] || ["registerEmail", "registerEmailError"];
+            showError(pair[0], pair[1], err.message || "Registration failed.");
+        } finally {
+            if (submitBtn) submitBtn.disabled = false;
         }
-
-        window.location.href = "login.html";
     });
 }
 
@@ -327,36 +263,25 @@ const loginForm = document.getElementById("loginForm");
 
 if (loginForm) {
 
-    loginForm.addEventListener("submit", function(event) {
+    loginForm.addEventListener("submit", async function(event) {
 
         event.preventDefault();
 
         resetError("email", "emailError");
         resetError("password", "passwordError");
 
-        const email =
-            document.getElementById("email").value.trim().toLowerCase();
-
-        const password =
-            document.getElementById("password").value;
+        const email = document.getElementById("email").value.trim().toLowerCase();
+        const password = document.getElementById("password").value;
 
         let valid = true;
 
         if (email === "") {
-            showError(
-                "email",
-                "emailError",
-                "Email is required."
-            );
+            showError("email", "emailError", "Email is required.");
             valid = false;
         }
 
         if (password === "") {
-            showError(
-                "password",
-                "passwordError",
-                "Password is required."
-            );
+            showError("password", "passwordError", "Password is required.");
             valid = false;
         }
 
@@ -364,158 +289,31 @@ if (loginForm) {
             return;
         }
 
-        // Administrator demo access
-        if (email === "admin@admin.demo" && password === "Admin123!") {
-            sessionStorage.removeItem("cms_current_user");
-            sessionStorage.setItem("courierflow.demo.role", "admin");
-            window.location.href = "admin.html";
-            return;
-        }
+        const submitBtn = loginForm.querySelector('button[type="submit"]');
+        if (submitBtn) submitBtn.disabled = true;
 
-        // Staff demo access
-        if (email === "staff@staff.demo" && password === "Staff123!") {
-            sessionStorage.removeItem("cms_current_user");
-            sessionStorage.setItem("courierflow.demo.role", "staff");
-            window.location.href = "staff.html";
-            return;
-        }
+        try {
+            const result = await window.CFApi.post("/auth/login", { email, password });
+            const user = result.user;
 
-        // Courier demo access
-        if (email === "courier@courier.demo" && password === "Courier123!") {
-            sessionStorage.setItem("courierflow.demo.role", "courier");
+            // Keep lightweight non-sensitive profile metadata for legacy Sprint 1 views
+            sessionStorage.setItem("courierflow.demo.role", user.role);
             sessionStorage.setItem(
                 "cms_current_user",
                 JSON.stringify({
-                    id: "CR-001",
-                    name: "Alex Silva",
-                    username: "alexsilva",
-                    email: "courier@courier.demo",
-                    role: "courier"
+                    id: user.id,
+                    name: user.name,
+                    username: user.username,
+                    email: user.email,
+                    role: user.role
                 })
             );
-            window.location.href = "courier.html";
-            return;
-        }
 
-        // Client demo access
-        if (email === "client@client.demo" && password === "Client123!") {
-            sessionStorage.setItem("courierflow.demo.role", "client");
-            sessionStorage.setItem(
-                "cms_current_user",
-                JSON.stringify({
-                    id: "CL-001",
-                    name: "Demo Client",
-                    username: "democlient",
-                    email: "client@client.demo",
-                    role: "client"
-                })
-            );
-            window.location.href = "client.html";
-            return;
-        }
-
-        // Clear any previous demo role session
-        sessionStorage.removeItem("courierflow.demo.role");
-
-        const users = getUsers();
-
-        const user = users.find(function(savedUser) {
-            return savedUser.email === email &&
-                   savedUser.password === password;
-        });
-
-        if (!user) {
-            showError(
-                "password",
-                "passwordError",
-                "Incorrect email or password."
-            );
-            return;
-        }
-
-        // Check approval status for Staff and Courier accounts
-        if (user.role === "staff") {
-            // Check latest status in Admin staff store if available
-            try {
-                const adminStore = JSON.parse(localStorage.getItem("courierflow.admin.staff.v1") || "null");
-                const matchStaff = adminStore?.staff?.find(s => s.id === user.id || (s.email && s.email.toLowerCase() === email));
-                if (matchStaff && matchStaff.approval_status) {
-                    user.approval_status = matchStaff.approval_status;
-                }
-            } catch { /* ignore */ }
-
-            if (user.approval_status === "Pending") {
-                showError(
-                    "password",
-                    "passwordError",
-                    "Your Staff account is pending Admin approval."
-                );
-                return;
-            }
-            if (user.approval_status === "Rejected") {
-                showError(
-                    "password",
-                    "passwordError",
-                    "Your Staff account registration was rejected by Admin."
-                );
-                return;
-            }
-        } else if (user.role === "courier") {
-            // Check latest status in Staff courier store if available
-            try {
-                const staffStore = JSON.parse(localStorage.getItem("courierflow.staff.demo.v1") || "null");
-                const matchCourier = staffStore?.couriers?.find(c => c.id === user.id || (c.email && c.email.toLowerCase() === email));
-                if (matchCourier && matchCourier.approval_status) {
-                    user.approval_status = matchCourier.approval_status;
-                }
-            } catch { /* ignore */ }
-
-            if (user.approval_status === "Pending") {
-                showError(
-                    "password",
-                    "passwordError",
-                    "Your Courier account is pending Staff approval."
-                );
-                return;
-            }
-            if (user.approval_status === "Rejected") {
-                showError(
-                    "password",
-                    "passwordError",
-                    "Your Courier account registration was rejected by Staff."
-                );
-                return;
-            }
-        }
-
-        // Demo session (not secure authentication)
-
-        sessionStorage.setItem(
-            "cms_current_user",
-            JSON.stringify({
-                id: user.id,
-                name: user.name,
-                username: user.username,
-                email: user.email,
-                role: user.role
-            })
-        );
-
-        // Redirect according to user role
-
-        if (user.role === "client") {
-            window.location.href = "client.html";
-
-        } else if (user.role === "courier") {
-            window.location.href = "courier.html";
-
-        } else if (user.role === "staff") {
-            sessionStorage.setItem("courierflow.demo.role", "staff");
-            window.location.href = "staff.html";
-
-        } else if (user.role === "admin") {
-            sessionStorage.setItem("courierflow.demo.role", "admin");
-            window.location.href = "admin.html";
+            window.location.href = result.redirect || "index.html";
+        } catch (err) {
+            showError("password", "passwordError", err.message || "Login failed.");
+        } finally {
+            if (submitBtn) submitBtn.disabled = false;
         }
     });
 }

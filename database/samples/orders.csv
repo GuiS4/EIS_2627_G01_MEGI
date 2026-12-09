@@ -1,0 +1,2 @@
+client_email,origin_address,destination_address,origin_lat,origin_lng,destination_lat,destination_lng,distance_km,declared_weight_kg,volume_m3
+csv.client@example.test,"FEUP, Porto","Aliados, Porto",41.1780000,-8.5980000,41.1496000,-8.6110000,4.100,3.000,0.02000

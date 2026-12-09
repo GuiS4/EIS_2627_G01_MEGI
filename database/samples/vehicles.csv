@@ -1,0 +1,2 @@
+courier_email,vehicle_type,model,license_plate,insurance_expiry_date,inspection_expiry_date,insurance_document_name,inspection_document_name
+csv.courier@example.test,Van,CSV Test Van,CSV-001,2028-06-30,2028-06-30,insurance-demo.pdf,inspection-demo.pdf

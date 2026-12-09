@@ -1,0 +1,3 @@
+name,username,email,password,role,department,phone,nif
+CSV Client,csv_client,csv.client@example.test,DemoClient123!,client,,,
+CSV Courier,csv_courier,csv.courier@example.test,DemoCourier123!,courier,,,

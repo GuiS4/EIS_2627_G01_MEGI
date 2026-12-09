@@ -1,3 +1,4 @@
+# Apache (XAMPP / MAMP): send every /api/... request to the front controller index.php
 RewriteEngine On
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d

@@ -8,6 +8,7 @@ use CourierFlow\Container;
 use CourierFlow\Controllers\AuthController;
 use CourierFlow\Controllers\CoreApiController;
 use CourierFlow\Controllers\LogisticsController;
+use CourierFlow\Controllers\PaymentController;
 use CourierFlow\Controllers\PlatformController;
 use CourierFlow\Database;
 use CourierFlow\Http\Request;
@@ -32,6 +33,7 @@ try {
     (new CoreApiController($container))->register($router);
     (new LogisticsController($container))->register($router);
     (new PlatformController($container))->register($router);
+    (new PaymentController($container))->register($router);
     $router->dispatch(Request::fromGlobals());
 } catch (LogisticsException $e) {
     Response::error($e->getMessage(), $e->status(), $e->details());

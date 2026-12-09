@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Payment simulator · CourierFlow</title>
+    <!-- WP1 offline fallback: only used when api/config.local.php has 'payment_mode' => 'simulation'.
+         Replaces the MockGateway checkout page if MockGateway or the internet is not available during the demo. -->
+    <style>
+        body { font-family: system-ui, sans-serif; background: #f3f4f6; margin: 0; }
+        .box { max-width: 420px; margin: 80px auto; padding: 32px; background: #fff; border-radius: 16px; text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,.08); }
+        .tag { display: inline-block; padding: 4px 10px; border-radius: 999px; background: #fef3c7; color: #92400e; font-size: 13px; font-weight: 600; }
+        button { margin: 8px; padding: 12px 24px; border: 0; border-radius: 10px; color: #fff; font-weight: 600; cursor: pointer; }
+    </style>
+</head>
+<body>
+<div class="box">
+    <span class="tag">Simulation mode · MockGateway offline fallback</span>
+    <h1 id="amount">–</h1>
+    <button style="background:#16a34a" data-outcome="succeeded">Pay</button>
+    <button style="background:#dc2626" data-outcome="failed">Decline</button>
+    <p id="error" style="color:#dc2626"></p>
+</div>
+<script>
+    const params = new URLSearchParams(location.search);
+    const intent = params.get("payment_intent") || "";
+    const returnUrl = params.get("return") || "client.html";
+    document.getElementById("amount").textContent =
+        (Number(params.get("amount") || 0) / 100).toFixed(2) + " " + (params.get("currency") || "EUR");
+
+    document.querySelectorAll("[data-outcome]").forEach(button => button.addEventListener("click", async () => {
+        const res = await fetch("api/payments/simulate", {
+            method: "POST", credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ payment_intent: intent, outcome: button.dataset.outcome })
+        });
+        if (!res.ok) {
+            document.getElementById("error").textContent = (await res.json()).error || "Simulation failed";
+            return;
+        }
+        // Only same-site return addresses are allowed (no open redirect).
+        const target = new URL(returnUrl, location.href);
+        if (target.origin !== location.origin) return;
+        target.search = new URLSearchParams({ payment_intent: intent }).toString();
+        location.href = target.toString();
+    }));
+</script>
+</body>
+</html>

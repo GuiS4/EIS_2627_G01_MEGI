@@ -78,17 +78,19 @@ final class ReweighService {
      * Settles the RTO balance. To be called by the payment module (WP1) once MockGateway confirms
      * the payment, with the gateway's reference.
      * @param string $resolution 'deliver' (continue to destination) or 'return' (send back to origin)
+     * @param int|null $pendingPaymentId the 'Adjustment' payment row PaymentService created when the
+     *        MockGateway checkout started (null = create one here, e.g. for the demo stand-in)
      */
-    public function settle(int $clientId, int $orderId, string $resolution, string $gatewayReference): array {
+    public function settle(int $clientId, int $orderId, string $resolution, string $gatewayReference, ?int $pendingPaymentId = null): array {
         if (!in_array($resolution, ['deliver', 'return'], true)) throw LogisticsException::invalid("resolution must be 'deliver' or 'return'");
-        return Transaction::run($this->pdo, function () use ($clientId, $orderId, $resolution, $gatewayReference) {
+        return Transaction::run($this->pdo, function () use ($clientId, $orderId, $resolution, $gatewayReference, $pendingPaymentId) {
             $order = $this->orders->findByIdForUpdate($orderId);
             if (!$order || (int)$order['client_id'] !== $clientId) throw LogisticsException::notFound('Order');
             $incident = $this->incidents->findOpenForOrder($orderId, true);
             if ($order['status'] !== 'RTO Hold' || !$incident) throw LogisticsException::conflict('This order has no outstanding RTO fee');
 
             $amount = number_format((float)$incident['additional_fee'], 2, '.', '');
-            $paymentId = $this->payments->createPending($orderId, $amount, 'Adjustment');
+            $paymentId = $pendingPaymentId ?? $this->payments->createPending($orderId, $amount, 'Adjustment');
             $this->payments->finalize($paymentId, 'Succeeded', $gatewayReference);
 
             $newTotal = round((float)$order['total_price'] + (float)$incident['additional_fee'], 2);

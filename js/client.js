@@ -544,7 +544,7 @@
     function orderActions(order) {
         if (order.status === "Pending" && order.payment_status !== "Paid") {
             return `<div class="order-actions-row">
-                <button type="button" class="btn btn-primary" data-pay="${order.id}">Pay ${money(order.total_price)} (demo)</button>
+                <button type="button" class="btn btn-primary" data-pay="${order.id}">Pay ${money(order.total_price)}</button>
                 <span class="subtle">Orders are offered to couriers only after payment.</span></div>`;
         }
         if (order.status === "Pending") {
@@ -644,19 +644,40 @@
         if (!button) return;
         button.disabled = true;
         try {
-            if (button.dataset.pay) {
-                const r = await api.post(`/orders/${button.dataset.pay}/demo-pay`);
-                toast(r.dispatched ? "Payment received. The nearest courier has 60 seconds to accept." : "Payment received. Waiting for an available courier.");
-            } else {
-                const r = await api.post(`/orders/${button.dataset.rto}/rto/demo-pay`, { resolution: button.dataset.resolution });
-                toast(r.resolution === "deliver" ? "Fee paid. Your parcel is released for delivery." : "Fee paid. Your parcel will be returned to the origin.");
-            }
-            await loadOrders();
+            // WP1: start the payment at MockGateway and send the client to its checkout page.
+            // MockGateway sends the client back to client.html?payment_intent=... (see handlePaymentReturn).
+            const r = button.dataset.pay
+                ? await api.post(`/orders/${button.dataset.pay}/pay`)
+                : await api.post(`/orders/${button.dataset.rto}/rto/pay`, { resolution: button.dataset.resolution });
+            window.location.href = r.payment_url;
         } catch (e) {
             button.disabled = false;
             handleError(e);
         }
     });
+
+    // Back from MockGateway: the server asks MockGateway for the real result (never trusts the URL).
+    async function handlePaymentReturn() {
+        const params = new URLSearchParams(location.search);
+        const intent = params.get("payment_intent");
+        if (!intent) return;
+        history.replaceState(null, "", location.pathname + "#orders");
+        nav();
+        try {
+            const r = await api.post("/payments/confirm", { payment_intent: intent, redirect_status: params.get("redirect_status") });
+            if (r.status === "Succeeded" && r.kind === "Adjustment") {
+                toast(r.resolution === "return" ? "Fee paid. Your parcel will be returned to the origin." : "Fee paid. Your parcel is released for delivery.");
+            } else if (r.status === "Succeeded") {
+                toast(r.dispatched ? "Payment received. The nearest courier has 60 seconds to accept." : "Payment received. Waiting for an available courier.");
+            } else if (r.status === "Failed") {
+                banner(`Payment of ${money(r.amount)} for order #${r.order_id} failed or was cancelled. You can try again.`, "error");
+            } else {
+                banner("Your payment is still being processed. Please reload the page in a moment.", "info");
+            }
+        } catch (e) {
+            handleError(e);
+        }
+    }
 
     // =====================================
     // DASHBOARD / SIDEBAR COUNTS
@@ -705,7 +726,7 @@
     initMap();
     nav();
     renderHeaderIdentity();
-    Promise.all([loadProducts(), loadOrders()]).catch(handleError);
+    handlePaymentReturn().finally(() => Promise.all([loadProducts(), loadOrders()]).catch(handleError));
     // Status changes made by couriers (accepted, picked up, delivered, RTO) appear without reloading.
     setInterval(() => { if (loggedIn) loadOrders().catch(() => {}); }, REFRESH_MS);
 })();

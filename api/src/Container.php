@@ -51,6 +51,10 @@ final class Container {
     public function reweigh(): S\ReweighService {
         return $this->once('reweigh', fn() => new S\ReweighService($this->pdo, $this->orderRepo(), $this->incidentRepo(), $this->paymentRepo(), $this->pricing(), $this->routes()));
     }
+    public function payments(): S\PaymentService {
+        return $this->once('payments', fn() => new S\PaymentService($this->pdo, $this->orderRepo(), $this->paymentRepo(), $this->incidentRepo(),
+            \CourierFlow\Payments\MockGatewayClient::fromConfig(), $this->dispatch(), $this->reweigh()));
+    }
     public function products(): S\ProductService { return $this->once('products', fn() => new S\ProductService($this->productRepo())); }
     public function accounts(): S\AccountService { return $this->once('accounts', fn() => new S\AccountService($this->userRepo())); }
     public function vehicles(): S\VehicleService { return $this->once('vehicles', fn() => new S\VehicleService($this->vehicleRepo(), $this->userRepo())); }

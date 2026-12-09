@@ -59,7 +59,7 @@ PHP 8 REST API in `api/` that implements pricing (spec §5), WP2 route pooling, 
    Without Apache: `php -S localhost:8000 tests/dev_server.php` from the project root. It also has a **dev-only** login shortcut: `http://localhost:8000/__dev/login?email=courier@courier.demo`.
 3. The API reads the logged-in user from `$_SESSION['user_id']` (set by the login module) — see `api/src/Http/Auth.php`.
 
-Optional environment variables: `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `CF_OSRM_URL` (`off` = straight-line distances), `CF_PROPOSAL_SECONDS` (default 60), `CF_DEMO_PAYMENTS` (`0` disables the payment stand-in).
+Optional environment variables: `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `CF_OSRM_URL` (`off` = straight-line distances), `CF_PROPOSAL_SECONDS` (default 60), `CF_DEMO_PAYMENTS` (`1` re-enables the old demo payment stand-in; by default it only runs in the CLI tests).
 
 ### Endpoints
 | Method & path | Who | What |
@@ -70,14 +70,16 @@ Optional environment variables: `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, 
 | `GET /api/vehicle-types` · `GET/POST /api/vehicles` · `GET/PUT/DELETE /api/vehicles/{id}` · `POST .../{id}/approve` · `/reject` | courier · staff/admin | Shared fleet CRUD, certificate updates, staff/admin approval |
 | `GET/POST /api/users` · `GET/PUT/DELETE /api/users/{id}` · `POST .../{id}/approve` · `/reject` | staff · admin | Role-scoped user CRUD, role management, courier/staff approvals |
 | `POST /api/orders` · `GET /api/orders` · `GET/PUT/DELETE /api/orders/{id}` · `GET /api/staff/orders` | client · staff/admin | Create, list, track, edit/delete unpaid pending orders, staff overview |
-| `POST /api/orders/{id}/demo-pay` | client | **Stand-in for MockGateway (WP1)**: marks paid and dispatches |
+| `POST /api/orders/{id}/pay` | client | **WP1**: starts a MockGateway payment, returns the checkout `payment_url` |
+| `POST /api/payments/confirm` | client | **WP1**: back from MockGateway (`payment_intent`): verifies the result with MockGateway, then marks paid and dispatches |
+| `GET /api/orders/{id}/payments` | client | All payment attempts of an order |
 | `GET /api/courier/proposals` | courier | Proposals with seconds left (also expires old ones and re-dispatches) |
 | `POST /api/proposals/{id}/accept` · `/decline` | courier | Answer within 60 s; decline goes to the next nearest courier |
 | `GET /api/courier/pool` · `POST /api/routes/preview` | courier | Accepted orders + vehicles · live capacity check |
 | `POST /api/routes` · `GET /api/routes` · `GET /api/routes/{id}` | courier | Create pooled route (capacity validated) · list · stops + map geometry |
 | `POST /api/routes/{id}/start` · `/cancel` · `/stops/{stop}/complete` | courier | Run the route; drop-off = order Completed + e-POD + new courier position |
 | `POST /api/orders/{id}/reweigh` | courier | Submit measured weight; heavier → RTO Hold |
-| `POST /api/orders/{id}/rto/demo-pay` | client | Pay the RTO fee (`resolution`: `deliver` or `return`) |
+| `POST /api/orders/{id}/rto/pay` | client | **WP1 + WP4**: pay the RTO fee through MockGateway (`resolution`: `deliver` or `return`) |
 | `GET /api/stats/public` · `GET /api/stats/logistics` | anyone · staff/admin | Public numbers · logistics KPIs |
 | `GET /api/me` · `PUT /api/me` | any logged-in user | Own profile (page header, admin "Personal information") |
 | `GET /api/products` · `POST /api/products` · `DELETE /api/products/{id}` | client | Product catalogue; `POST /api/orders` and the quote accept `product_ids` (weight and volume are summed) |
@@ -85,7 +87,16 @@ Optional environment variables: `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, 
 | `GET /api/admin/overview` | admin | Users by role/approval, fleet, order value, all orders with courier and vehicle |
 | `GET/POST /api/admin/staff` · `PUT/DELETE /api/admin/staff/{id}` · `POST .../{id}/approve` · `/reject` | admin | Staff directory and approvals |
 
-For the payment module (WP1): after a successful MockGateway payment, set the order to Paid and call `DispatchService::dispatchOrder($orderId)`; for RTO fees call `ReweighService::settle($clientId, $orderId, $resolution, $gatewayReference)`.
+### Payments — WP1 (MockGateway)
+
+The client pays on a MockGateway checkout page (our gateway uses MockGateway's *Stripe* template). Code: `api/src/Payments/MockGatewayClient.php` (API calls), `api/src/Services/PaymentService.php` (rules), `api/src/Controllers/PaymentController.php` (endpoints), `js/client.js` (buttons + return handling).
+
+1. **Pay** on `client.html` → `POST /api/orders/{id}/pay` creates a `Pending` payment and calls MockGateway `init` (amount in cents, like Stripe).
+2. The client is redirected to the MockGateway checkout page and picks an outcome (succeeded, canceled, …).
+3. MockGateway sends the client back to `client.html?payment_intent=…`. `POST /api/payments/confirm` asks MockGateway `verify` for the **real** status — the `redirect_status` in the URL is never trusted for a success.
+4. Success → order `Paid` and offered to the nearest courier (`DispatchService::dispatchOrder`). For an RTO fee → `ReweighService::settle()` releases or returns the parcel.
+
+**Setup:** nothing to do — the team's MockGateway sandbox (test key, no real money) is built into `api/src/Config.php`. To use another gateway or other DB settings, copy `api/config.example.php` to `api/config.local.php` (ignored by git). No internet during the demo? Set `'payment_mode' => 'simulation'` there: `payment-simulator.html` then replaces the MockGateway page.
 
 ### Tests
 ```bash
@@ -93,4 +104,5 @@ php tests/auth_integration.php        # registration, password hashing, login, s
 php tests/core_api_integration.php    # vehicles CRUD, users/roles CRUD, unpaid order update/delete on local MySQL
 php tests/logistics_unit.php          # pricing (spec example = €9.70), capacity, stop order — no DB needed
 php tests/logistics_integration.php   # full flow on local MySQL, rolled back at the end
+php tests/payment_integration.php     # WP1 payments + RTO fee (simulated gateway), rolled back at the end
 ```
